@@ -38,9 +38,9 @@ class InstallTests(unittest.TestCase):
         self.signature = self.enterContext(patch.object(installer, "signed_helpers"))
         self.enterContext(patch.object(installer, "clone_image", shutil.copyfile))
 
-    def package(self, version, cli=None):
+    def package(self, version, cli=None, legacy=False):
         pkg = Path(tempfile.mkdtemp(dir=self.base))
-        files = {n: n.encode() for n in installer.REQUIRED}
+        files = {n: n.encode() for n in (*installer.REQUIRED, *(installer.LEGACY_SCRIPTS if legacy else ()))}
         files[installer.CLI] = cli or b"""#!/usr/bin/env python3
 import hashlib, json, os, shutil, sys
 from pathlib import Path
@@ -154,6 +154,16 @@ with (seed / 'workspace.ext4').open('wb') as disk:
         self.link.write_text("replacement")
         installer.uninstall(self.prefix)
         self.assertEqual(self.link.read_text(), "replacement")
+
+    def test_upgrade_from_package_with_python_scripts(self):
+        self.install(self.package("v1", legacy=True))
+        legacy = self.link.resolve().parents[2]
+        self.assertTrue(os.access(legacy / installer.LEGACY_SCRIPTS[0], os.X_OK))
+        self.install(self.package("v2"))
+        self.assertFalse((self.link.resolve().parents[2] / "scripts").exists())
+        installer.uninstall(self.prefix)
+        self.assertFalse(legacy.exists())
+        self.assertFalse(os.path.lexists(self.link))
 
     def test_rejects_incomplete_manifest(self):
         pkg, sha = self.package("v1")
@@ -273,7 +283,7 @@ with (seed / 'workspace.ext4').open('wb') as disk:
         for kind in ("missing", "symlink", "incomplete", "unreadable"):
             with self.subTest(kind=kind):
                 if kind == "symlink":
-                    receipt.symlink_to(dest / installer.SCRIPTS[0])
+                    receipt.symlink_to(dest / installer.CLI)
                 elif kind == "incomplete":
                     receipt.unlink()
                     receipt.write_text(json.dumps(dict(legacy, installation={"files": {}, "keep": []})))

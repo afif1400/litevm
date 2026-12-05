@@ -64,7 +64,7 @@ class DeliveredCandidate(unittest.TestCase):
         for name in install.ARTIFACTS:
             self.assertEqual(files[name], build["artifacts"][name], name)
         self.assertEqual(files[install.IMAGE], inventory(SOURCE)["rootfs.ext4"])
-        for name in install.SCRIPTS:
+        for name in install.LEGACY_SCRIPTS:
             self.assertEqual(files[name], hashlib.sha256(source_bytes(name)).hexdigest(), name)
 
     def test_archive_members_and_bytes(self):
