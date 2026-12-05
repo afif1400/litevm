@@ -208,6 +208,38 @@ class RustCliTests(unittest.TestCase):
         self.assertEqual((repo / "private.txt").read_text(), "local only")
         self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
 
+    def test_named_lifecycle_without_host_python(self):
+        env, marker = make_no_python_env(self.root)
+        env["LITEVM_WORKSPACES"] = str(self.root / "workspaces")
+
+        def cli(*args):
+            r = subprocess.run(
+                ["/usr/bin/sandbox-exec", "-p", SEATBELT_DENY_PYTHON, str(RUST_CLI), *args],
+                env=env,
+                capture_output=True,
+                timeout=60,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+            return r.stdout
+
+        created = json.loads(cli("create", "nopy"))
+        self.addCleanup(subprocess.run, [RUST_CLI, "stop", "nopy"], env=env, capture_output=True)
+        running = json.loads(cli("start", "nopy"))
+        self.assertEqual(running["state"], "running")
+        self.assertEqual(cli("exec", "nopy", "--", "sh", "-ec", "echo kept > note; cat note"), b"kept\n")
+        job = json.loads(cli("job-start", "nopy", "--", "sleep", "30"))["job_id"]
+        self.assertEqual(json.loads(cli("job-cancel", "nopy", job))["state"], "cancelled")
+        self.assertEqual(json.loads(cli("stop", "nopy")), created)
+        resumed = json.loads(cli("resume", "nopy"))
+        self.assertNotEqual(resumed["instance_id"], running["instance_id"])
+        self.assertEqual(cli("exec", "nopy", "--", "cat", "note"), b"kept\n")
+        cli("stop", "nopy")
+        forked = json.loads(cli("fork", "nopy", "copy"))
+        self.assertEqual(json.loads(cli("recover")), [forked, created])
+        for name in ("copy", "nopy"):
+            self.assertEqual(json.loads(cli("delete", name))["state"], "deleted")
+        self.assertFalse(marker.exists(), "poisoned host python shim was unexpectedly invoked")
+
     def test_baseline_scenarios_empty_patch_concurrency_timeout_no_overwrite_and_dangling_symlink(self):
         repo = self.root / "repo"
         commit = make_fixture_repo(repo)
