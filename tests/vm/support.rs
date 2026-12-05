@@ -21,7 +21,7 @@ pub fn root() -> &'static Path {
 
 pub fn release(name: &str) -> PathBuf {
     let path = root().join("target/release").join(name);
-    assert!(path.is_file(), "missing {}; run `bash scripts/build.sh` (or scripts/setup-local) first", path.display());
+    assert!(path.is_file(), "missing {}; run scripts/setup-local first", path.display());
     path
 }
 
@@ -124,6 +124,11 @@ pub fn readable(fd: &impl AsRawFd, timeout: Duration) -> bool {
 
 pub fn json(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(bytes)))
+}
+
+/// Python's `record[key]`: a missing key fails the test instead of comparing as null.
+pub fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or_else(|| panic!("missing {key} in {value}"))
 }
 
 pub fn text(bytes: &[u8]) -> String {

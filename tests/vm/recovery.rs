@@ -401,8 +401,8 @@ fn test_quota_and_outcome_retention() {
     assert_eq!(jobs.len(), 64);
     assert_eq!(first, t.recover());
     let outcomes: Vec<Value> = jobs.iter().map(|j| t.ok(&["job-status", "target", j.as_str().unwrap()])).collect();
-    assert_eq!(outcomes.iter().filter(|j| j["state"] == "interrupted").count(), 63);
-    assert!(outcomes.iter().any(|j| j["exit_code"] == 19));
+    assert_eq!(outcomes.iter().filter(|j| field(j, "state") == "interrupted").count(), 63);
+    assert!(outcomes.iter().any(|j| field(j, "exit_code") == 19));
 }
 
 #[test]

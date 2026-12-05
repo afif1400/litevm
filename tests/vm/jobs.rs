@@ -79,14 +79,18 @@ impl Jobs {
 
 impl Drop for Jobs {
     fn drop(&mut self) {
+        let mut failures = Vec::new();
         for name in self.workspaces.iter().rev() {
             for verb in ["stop", "delete"] {
-                let r = try_run(self.command().args([verb, name]), Duration::from_secs(15));
-                if !thread::panicking() {
-                    let r = r.unwrap_or_else(|| panic!("{verb} {name} timed out"));
-                    assert_eq!(code(r.status), 0, "{verb} {name}: {}", text(&r.stderr));
+                match try_run(self.command().args([verb, name]), Duration::from_secs(15)) {
+                    None => failures.push(format!("{verb} {name} timed out")),
+                    Some(r) if code(r.status) != 0 => failures.push(format!("{verb} {name}: {}", text(&r.stderr))),
+                    Some(_) => {}
                 }
             }
+        }
+        if !thread::panicking() {
+            assert!(failures.is_empty(), "{failures:?}");
         }
     }
 }
