@@ -4,7 +4,7 @@ LiteVM runs on Apple Silicon Macs only. You need one to build and test it.
 
 ## Set up
 
-Follow [release/README.md](release/README.md). Its recipe downloads the kernel, guest userspace and libkrun libraries from public upstreams, builds the host tools and the guest, signs the VM helper and prepares a seed under `out/`. It needs Xcode, Docker, Python 3, Git and rustup, and it refuses to build over an existing `target/` or `out/` directory.
+Follow [release/README.md](release/README.md). Its recipe downloads the kernel, guest userspace and libkrun libraries from public upstreams, builds the host tools and the guest, signs the VM helper and prepares a seed under `out/`. It needs Xcode, Docker, Git and rustup, and it refuses to build over an existing `target/` or `out/` directory.
 
 `scripts/setup-local` is a faster path for a Mac that already holds the files listed in `assets/SHA256SUMS`. A fresh clone does not have them.
 
@@ -18,7 +18,7 @@ python3 scripts/litevm_smoke.py
 target/release/litevm --help
 ```
 
-Setup verifies the inputs, builds the Rust host (`litevm`, `sandbox`, `pool`) and guest, assembles the initramfs, builds and signs the VM helpers locally, and imports a seed on first use. Docker and Python 3 are used at build time (e.g. `scripts/initrd.py`). Once built, every `target/release/litevm` command, including the named workspace, job and recovery verbs, runs as a compiled Rust CLI with no host Python. It needs only `git` (for `run`), `mke2fs` (for `prepare`), and the local `sandbox`/`krun-bridge` helpers with bundled `libkrun` libraries. `scripts/litevm` execs `target/release/litevm` for every verb. It stays in Python because `scripts/patch_replay.py` loads it as a library for its replay checks. Each agent job runs in libkrun. The Rust runtime also includes a lower-level Apple Virtualization.framework backend and a pool experiment.
+Setup verifies the inputs, builds the Rust host (`litevm`, `sandbox`, `pool`) and guest, assembles the initramfs, builds and signs the VM helpers locally, and imports a seed on first use. Docker supplies BusyBox and musl for the initramfs at build time. Once built, every `target/release/litevm` command, including the named workspace, job and recovery verbs, runs as a compiled Rust CLI with no host Python. It needs only `git` (for `run`), `mke2fs` (for `prepare`), and the local `sandbox`/`krun-bridge` helpers with bundled `libkrun` libraries. `scripts/litevm` execs `target/release/litevm` for every verb. It stays in Python because `scripts/patch_replay.py` loads it as a library for its replay checks. Each agent job runs in libkrun. The Rust runtime also includes a lower-level Apple Virtualization.framework backend and a pool experiment.
 
 ## Test
 
