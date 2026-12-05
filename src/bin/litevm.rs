@@ -1,5 +1,7 @@
 #[path = "litevm/jobs.rs"]
 mod jobs;
+#[path = "litevm/replay.rs"]
+mod replay;
 #[path = "litevm/store.rs"]
 mod store;
 #[path = "litevm/workspace.rs"]
@@ -159,17 +161,20 @@ enum ParsedAction {
     Help(&'static str),
     Prepare(PrepareOpts),
     Run(RunOpts),
+    Replay(replay::Opts),
     Named(workspace::Named),
 }
 
 const TOP_HELP: &str = "\
-usage: litevm [-h] {prepare,run,recover,job-start,job-run,job-status,job-logs,job-cancel,create,start,status,exec,stop,resume,fork,delete} ...
+usage: litevm [-h] {prepare,run,replay,trial,recover,job-start,job-run,job-status,job-logs,job-cancel,create,start,status,exec,stop,resume,fork,delete} ...
 
 Run offline jobs and manage named Linux workspaces.
 
 commands:
   prepare          import the locally prepared project image once
   run              run argv against a committed tree and return a verified patch
+  replay           commit a returned patch in a fresh clone and rerun its check
+  trial            check that an edit turns a failing guest check green, then replay it
   recover          reconcile a workspace or the entire store
   job-start        start a job and print its ID
   job-run          start a job and follow its output
@@ -680,7 +685,11 @@ fn parse_cli(args: &[OsString], default_seed: &Path) -> Result<ParsedAction, Cli
         }
         return Ok(parsed);
     }
-    if let Some(parsed) = workspace::parse(&verb, rest, default_seed)? {
+    let named = match workspace::parse(&verb, rest, default_seed)? {
+        Some(parsed) => Some(parsed),
+        None => replay::parse(&verb, rest, default_seed)?,
+    };
+    if let Some(parsed) = named {
         if !matches!(parsed, ParsedAction::Help(_)) && !extras.is_empty() {
             return Err(CliExit::Usage(format!(
                 "litevm: error: unrecognized arguments: {}",
@@ -1506,6 +1515,15 @@ fn cmd_prepare(layout: &Layout, opts: PrepareOpts) -> Result<(), CliExit> {
 }
 
 fn cmd_run(layout: &Layout, opts: RunOpts) -> Result<i32, CliExit> {
+    let (status, result) = run_job(layout, &opts)?;
+    if let Some(result) = result {
+        println!("{result}");
+    }
+    Ok(status)
+}
+
+/// Run one job and return its exit status and, on success, the verified patch record.
+fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::Value>), CliExit> {
     if opts.command.is_empty() || opts.timeout <= 0 || opts.timeout > MAX_JOB_TIMEOUT_SECS {
         return Err(CliExit::Error(
             "provide a guest command and a positive timeout in seconds".into(),
@@ -1612,7 +1630,7 @@ fn cmd_run(layout: &Layout, opts: RunOpts) -> Result<i32, CliExit> {
         let status = guest_exec_timeout(&sock, &timeout_ms, launch, &opts.command, host_timeout)?;
         if status != 0 {
             machine.stop()?;
-            return Ok(status);
+            return Ok((status, None));
         }
 
         let expected_raw = guest_exec(
@@ -1646,8 +1664,7 @@ fn cmd_run(layout: &Layout, opts: RunOpts) -> Result<i32, CliExit> {
         "sha256": format!("{:x}", Sha256::digest(&patch_bytes)),
         "bytes": patch_bytes.len(),
     });
-    println!("{result}");
-    Ok(0)
+    Ok((0, Some(result)))
 }
 
 fn run_main() -> Result<i32, CliExit> {
@@ -1664,6 +1681,7 @@ fn run_main() -> Result<i32, CliExit> {
             Ok(0)
         }
         ParsedAction::Run(opts) => cmd_run(&layout, opts),
+        ParsedAction::Replay(opts) => replay::run(&layout, opts),
         ParsedAction::Named(named) => workspace::run(named, &layout),
     }
 }

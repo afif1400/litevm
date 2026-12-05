@@ -1,24 +1,15 @@
 #!/usr/bin/env python3
-"""Run the compiled LiteVM CLI. scripts/patch_replay.py also loads this file as a library."""
-import base64
-import contextlib
-import hashlib
+"""Run the compiled LiteVM CLI. tests/test_rust_cli.py also loads run_job from this file."""
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-SANDBOX = ROOT / "target/release/sandbox"
 RUST_CLI = ROOT / "target/release/litevm"
-
-
-def checked(argv, **kwargs):
-    return subprocess.run(argv, check=True, timeout=180, **kwargs)
 
 
 def require_rust_cli():
@@ -63,155 +54,28 @@ def _terminate_and_reap(proc, sig, grace_seconds=10.0):
                 continue
 
 
-def _run_child(cmd, *, capture_stdout=False, capture_stderr=False, check=False):
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE if capture_stdout else None,
-        stderr=subprocess.PIPE if capture_stderr else None,
-    )
+def _run_child(cmd):
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     try:
-        stdout, stderr = proc.communicate()
+        stdout, _ = proc.communicate()
     except BaseException as exc:
         sig = signal.SIGINT if isinstance(exc, KeyboardInterrupt) else signal.SIGTERM
         _terminate_and_reap(proc, sig)
         raise
-    if check and proc.returncode:
-        raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout, stderr=stderr)
-    return subprocess.CompletedProcess(cmd, proc.returncode, stdout=stdout, stderr=stderr)
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout=stdout)
 
 
-@contextlib.contextmanager
-def machine(seed, temp):
-    grants = temp / "grants.json"
-    grants.write_text("{}")
-    disk, sock = temp / "disk", temp / "socket"
-    checked([SANDBOX, "machine-branch", seed, disk, grants])
-    with start_machine(disk, sock):
-        yield sock
-
-
-@contextlib.contextmanager
-def start_machine(disk, sock):
-    proc = subprocess.Popen([SANDBOX, "machine-start", disk, sock], start_new_session=True)
-    stopped = False
-    try:
-        until = time.monotonic() + 15
-        while not sock.exists():
-            if proc.poll() is not None or time.monotonic() >= until:
-                raise RuntimeError("guest did not start")
-            time.sleep(.01)
-        yield sock
-        checked([SANDBOX, "workspace-stop", sock])
-        if proc.wait(timeout=10):
-            raise RuntimeError("guest shutdown failed")
-        stopped = True
-    finally:
-        # A failed command or interrupted caller may leave the bridge alive.
-        if not stopped:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        proc.wait()
-
-
-def local_git(repo, *argv, **kwargs):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
-    return checked(["git", "-C", repo, "-c", "core.hooksPath=/dev/null", *argv],
-                   env=env, **kwargs)
-
-
-def guest(sock, script, *params, **kwargs):
-    return checked([SANDBOX, "exec", sock, "sh", "-ec", script, "litevm", *params], **kwargs)
-
-
-def upload(sock, dest, stream):
-    while chunk := stream.read(48 * 1024):
-        guest(sock, 'printf %s "$1" | base64 -d >> "$2"', base64.b64encode(chunk).decode(), dest)
-
-
-def resolve_commit(repo, rev):
-    return local_git(repo, "rev-parse", "--verify", "--end-of-options",
-                     rev + "^{commit}", stdout=subprocess.PIPE).stdout.strip().decode()
-
-
-def run_job(args, *, replay_base=None):
-    if replay_base is None:
-        cli = require_rust_cli()
-        argv = args.command[1:] if args.command[:1] == ["--"] else args.command
-        cmd = [str(cli), "run", f"--repo={args.repo}", f"--rev={args.rev}",
-               f"--patch={args.patch}", f"--timeout={args.timeout}", f"--seed={args.seed}"]
-        cmd.append("--")
-        cmd.extend(argv)
-        job = _run_child(cmd, capture_stdout=True)
-        if job.returncode:
-            return job.returncode, None
-        return 0, json.loads(job.stdout)
+def run_job(args):
+    cli = require_rust_cli()
     argv = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if not argv or not 0 < args.timeout <= 2147483:
-        raise ValueError("provide a guest command and a positive timeout in seconds")
-    patch = args.patch.absolute()
-    if os.path.lexists(patch):
-        raise FileExistsError(patch)
-    commit = resolve_commit(args.repo, args.rev)
-    # Only the independent replay verifier supplies this parent, after git apply --index.
-    parents = local_git(args.repo, "rev-list", "--parents", "-n1", commit,
-                        stdout=subprocess.PIPE).stdout.decode().split()
-    if parents != [commit, replay_base]:
-        raise ValueError("replay must be a direct child of the selected revision")
-    tree = local_git(args.repo, "rev-parse", commit + "^{tree}", stdout=subprocess.PIPE).stdout.strip()
-    if len(tree) != 40:
-        raise ValueError("this image supports SHA-1 Git repositories")
-    entries = local_git(args.repo, "ls-tree", "-rz", commit, stdout=subprocess.PIPE).stdout
-    if any(entry.startswith(b"160000 ") for entry in entries.split(b"\0")):
-        raise ValueError("submodule checkouts are unsupported")
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="agent-vm-") as tmp:
-        work = Path(tmp)
-        pack = work / "tree.pack"
-        with pack.open("wb") as output:
-            local_git(args.repo, "pack-objects", "--revs", "--stdout", input=tree+b"\n", stdout=output)
-        # A separate host object database and index validate the result without touching the checkout.
-        review = work / "review"
-        review.mkdir()
-        local_git(review, "init", "-q", "--template=", "--object-format=sha1")
-        with pack.open("rb") as src:
-            local_git(review, "index-pack", "--stdin", stdin=src, stdout=subprocess.DEVNULL)
-        local_git(review, "read-tree", tree)
-
-        with machine(args.seed, work) as sock:
-            guest(sock, "mkdir repo; cd repo; git init -q --template= --object-format=sha1; : > ../input.pack")
-            with pack.open("rb") as src:
-                upload(sock, "input.pack", src)
-            guest(sock, 'cd repo; git index-pack --stdin < ../input.pack >/dev/null; rm ../input.pack; '
-                  'base=$(echo snapshot | git -c user.name=Agent -c user.email=agent@local commit-tree "$1"); '
-                  'git reset -q --hard "$base"; test "$(git write-tree)" = "$1"', tree)
-            # The host receives workload output on stderr; stdout is reserved for the result JSON.
-            launch = 'cd /workspace/repo; export PATH=/opt/go/bin:$PATH; exec "$@"'
-            job = subprocess.run([SANDBOX, "exec-timeout", sock, str(args.timeout * 1000),
-                                  "sh", "-ec", launch,
-                                  "litevm", *argv], stdout=sys.stderr, timeout=args.timeout + 20)
-            if job.returncode:
-                return job.returncode, None
-            expected = guest(sock, "cd repo; git add -A -- .; git write-tree", stdout=subprocess.PIPE).stdout.strip()
-            with (work / "result.patch").open("wb") as output:
-                guest(sock, 'cd repo; git diff --cached --no-ext-diff --no-textconv --binary --full-index '
-                      '--no-renames "$1" --', tree, stdout=output)
-
-        data = (work / "result.patch").read_bytes()
-        if data:
-            local_git(review, "apply", "--cached", "--binary", "--whitespace=nowarn", "-", input=data)
-        verified = local_git(review, "write-tree", stdout=subprocess.PIPE).stdout.strip()
-        if verified != expected:
-            raise RuntimeError("returned patch does not reproduce guest tree")
-        # Publish only complete results. link() refuses to replace an existing destination.
-        with tempfile.NamedTemporaryFile(dir=patch.parent) as staged:
-            staged.write(data)
-            staged.flush()
-            os.link(staged.name, patch)
-        return 0, dict(commit=commit, tree=verified.decode(), patch=str(patch),
-                       sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
+    cmd = [str(cli), "run", f"--repo={args.repo}", f"--rev={args.rev}",
+           f"--patch={args.patch}", f"--timeout={args.timeout}", f"--seed={args.seed}"]
+    cmd.append("--")
+    cmd.extend(argv)
+    job = _run_child(cmd)
+    if job.returncode:
+        return job.returncode, None
+    return 0, json.loads(job.stdout)
 
 
 def main():

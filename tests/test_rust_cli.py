@@ -640,7 +640,7 @@ class RustCliTests(unittest.TestCase):
 
         self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
 
-    def test_programmatic_run_job_and_replay_interruption_cleanup(self):
+    def test_programmatic_run_job_interruption_cleanup(self):
         baseline_cli = self._baseline_cli()
         repo = self.root / "prog-int-repo"
         make_fixture_repo(repo)
@@ -788,62 +788,6 @@ class RustCliTests(unittest.TestCase):
         for work in active:
             self.assertFalse(work.exists())
             self.assertEqual(self._machine_processes_for(work), [])
-
-        # 5. patch_replay.record() direct SIGINT forwards interruption and cleans up child VM.
-        replay_dir = self.root / "replay-record"
-        replay_dir.mkdir()
-        replay_patch = replay_dir / "rec.patch"
-        replay_driver = (
-            "from pathlib import Path\n"
-            "import sys\n"
-            "sys.path.insert(0, sys.argv[1])\n"
-            "import patch_replay\n"
-            "patch_replay.record(Path(sys.argv[2]), 'rec', [\n"
-            "    sys.argv[3], 'run', '--repo', sys.argv[4], '--seed', sys.argv[5],\n"
-            "    '--timeout', '35', '--patch', sys.argv[6], '--',\n"
-            "    'sh', '-ec', 'sleep 25',\n"
-            "])\n"
-        )
-        rec_before = set(Path("/tmp").glob("agent-vm-*"))
-        rec_proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                replay_driver,
-                str(ROOT / "scripts"),
-                str(replay_dir),
-                str(SCRIPT_CLI),
-                str(repo),
-                str(DEFAULT_SEED),
-                str(replay_patch),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-        rec_owned = None
-        try:
-            deadline = time.monotonic() + 20
-            while True:
-                new_dirs = set(Path("/tmp").glob("agent-vm-*")) - rec_before
-                if len(new_dirs) == 1 and (next(iter(new_dirs)) / "socket").is_socket():
-                    rec_owned = next(iter(new_dirs))
-                    break
-                self.assertIsNone(rec_proc.poll())
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.05)
-            os.kill(rec_proc.pid, signal.SIGINT)
-            rec_rc = rec_proc.wait(timeout=15)
-        finally:
-            if rec_proc.poll() is None:
-                os.killpg(rec_proc.pid, signal.SIGKILL)
-                rec_proc.wait(timeout=5)
-            rec_proc.stdout.close()
-            rec_proc.stderr.close()
-        self.assertEqual(rec_rc, -signal.SIGINT)
-        self.assertFalse(replay_patch.exists())
-        self.assertFalse(rec_owned.exists())
-        self.assertEqual(self._machine_processes_for(rec_owned), [])
 
         self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
 

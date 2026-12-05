@@ -62,11 +62,11 @@ impl Op {
     }
 }
 
-const fn opt(long: &'static str, kind: OptKind) -> OptDef {
+pub(crate) const fn opt(long: &'static str, kind: OptKind) -> OptDef {
     OptDef { long, short: None, kind }
 }
 
-const HELP: OptDef = OptDef { long: "--help", short: Some("-h"), kind: OptKind::Help };
+pub(crate) const HELP: OptDef = OptDef { long: "--help", short: Some("-h"), kind: OptKind::Help };
 static CREATE_OPTS: [OptDef; 2] = [HELP, opt("--seed", OptKind::Value)];
 static DELETE_OPTS: [OptDef; 2] = [HELP, opt("--workspace-id", OptKind::Value)];
 static RECOVER_OPTS: [OptDef; 3] =

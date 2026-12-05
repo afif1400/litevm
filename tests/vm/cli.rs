@@ -375,3 +375,96 @@ fn test_timeout_python_int_spelling_parity() {
     }
     no_new_guests(&before_guests);
 }
+
+const NOT_FIXED: &str = "AssertionError: old.txt is not fixed";
+
+fn trial(root: &Path, repo: &Path, out: &Path, assertion: &str, check: &str) -> Command {
+    let edit = root.join("edit.sh");
+    fs::write(&edit, "echo fixed > old.txt\n").unwrap();
+    let mut cmd = Command::new(cli());
+    cmd.args(["trial", "--repo", s(repo), "--seed", s(&seed()), "--timeout", "30", "--out", s(out),
+              "--assertion", assertion, "--edit", s(&edit), "--", "sh", "-ec", check]);
+    cmd
+}
+
+#[test]
+fn test_trial_turns_the_check_green_and_replays_the_patch() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    let repo = root.join("repo");
+    let commit = make_fixture_repo(&repo);
+    let before = guests();
+    let check = format!("test \"$(cat old.txt)\" = fixed || {{ echo '{NOT_FIXED}' >&2; exit 1; }}");
+
+    let out = root.join("evidence");
+    let r = run(&mut trial(root, &repo, &out, NOT_FIXED, &check), secs(300));
+    assert_eq!(code(r.status), 0, "{}", text(&r.stderr));
+    let result = json(&r.stdout);
+    assert_eq!(result["base"], commit);
+    assert!(result["green"]["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(result["replay"]["bytes"], 0);
+    assert_eq!(result["replay"]["tree"], result["green"]["tree"]);
+    assert_eq!(json(&fs::read(out.join("result.json")).unwrap()), result);
+    for name in ["red", "green", "replay"] {
+        assert!(json(&fs::read(out.join(format!("{name}.json"))).unwrap())["argv"].is_array(), "{name}");
+    }
+    assert!(text(&fs::read(out.join("red.stderr")).unwrap()).lines().any(|l| l == NOT_FIXED));
+    assert!(!out.join("red.patch").exists());
+
+    // The replay commit is the published patch on top of the base, outside the source checkout.
+    let review = out.join("independent/review");
+    assert_eq!(text(&git(&review, &["rev-parse", "HEAD^"])).trim(), commit);
+    assert_eq!(text(&git(&review, &["show", "HEAD:old.txt"])), "fixed\n");
+    assert_eq!(fs::read_to_string(repo.join("old.txt")).unwrap(), "private unstaged change\n");
+
+    // A replay whose check changes the committed tree fails.
+    let dirty = root.join("dirty");
+    let r = run(Command::new(cli()).args(["replay", "--repo", s(&repo), "--seed", s(&seed()), "--timeout", "30",
+        "--out", s(&dirty), "--patch", s(&out.join("edit.patch")), "--receipt", s(&out.join("green.stdout")),
+        "--", "sh", "-ec", "echo extra > extra.txt"]), secs(120));
+    assert_eq!(code(r.status), 1);
+    assert!(text(&r.stderr).contains("fresh guest changed the committed replay"), "{}", text(&r.stderr));
+    assert!(!dirty.join("result.json").exists());
+
+    // A red run that fails for another reason stops before the edit.
+    let other = root.join("other");
+    let r = run(&mut trial(root, &repo, &other, "AssertionError: something else", &check), secs(120));
+    assert_eq!(code(r.status), 1);
+    assert!(text(&r.stderr).contains("original guest did not reach the expected assertion"), "{}", text(&r.stderr));
+    assert!(!other.join("green.json").exists());
+    no_new_guests(&before);
+}
+
+#[test]
+fn test_interrupted_trial_stops_its_guest() {
+    use std::os::unix::process::CommandExt;
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    let repo = root.join("repo");
+    make_fixture_repo(&repo);
+    let before = guests();
+    let out = root.join("evidence");
+    let mut cmd = trial(root, &repo, &out, NOT_FIXED, "sleep 25");
+    // Its own process group, so only `litevm trial` gets the signal and must pass it on.
+    let mut proc = Spawned(cmd.process_group(0).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+
+    let deadline = Instant::now() + secs(30);
+    let owned = loop {
+        if let [work] = &new_guests(&before)[..] {
+            if work.join("socket").exists() {
+                break work.clone();
+            }
+        }
+        assert!(proc.0.try_wait().unwrap().is_none(), "trial exited before its guest started");
+        assert!(Instant::now() < deadline, "no guest started");
+        thread::sleep(Duration::from_millis(50));
+    };
+    unsafe { libc::kill(proc.0.id() as i32, libc::SIGINT) };
+    assert_eq!(proc.wait(secs(20)), -libc::SIGINT);
+    assert!(!out.join("red.patch").exists());
+    assert!(!owned.exists(), "leaked {}", owned.display());
+    assert_eq!(machine_processes_for(&owned), Vec::<String>::new());
+    no_new_guests(&before);
+}
