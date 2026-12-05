@@ -185,6 +185,25 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.recover()["state"], "stopped")
         self.assertEqual(self.recover()["state"], "stopped")
 
+    def test_retry_reads_the_retirement_proof_the_cli_wrote(self):
+        session = self.boot()
+        write(session / "clean", True)
+        stray = session / "stray"
+        stray.write_text("x")
+        self.assertEqual(self.recover()["state"], "inspection")
+        self.assertTrue((self.disk / ".retiring").is_file())
+        stray.unlink()
+        self.assertEqual(self.recover()["state"], "stopped")
+        self.assertFalse((self.disk / ".retiring").exists())
+        self.assertFalse(session.exists())
+
+    def test_malformed_ready_record_is_not_retired(self):
+        session = self.boot()
+        write(session / "clean", True)
+        write(session / "ready", dict(sockets=[]))
+        self.assertEqual(self.recover()["state"], "inspection")
+        self.assertTrue(session.is_dir())
+
     def test_interrupted_create_published(self):
         tx = self.transaction(self.disk, dict(op="create", id=self.owner["workspace_id"]))
         self.disk.rename(tx / "disk")

@@ -444,7 +444,12 @@ fn clear_runtime(session: &Path, instance: &str, boot: Option<&Value>) -> Result
     }
     let ready_path = session.join("ready");
     let ready = if ready_path.exists() { read(&ready_path)? } else { json!({}) };
-    if let Some(sockets) = ready.get("sockets").and_then(Value::as_object) {
+    let sockets = match ready.as_object().map(|ready| ready.get("sockets")) {
+        Some(None) => None,
+        Some(Some(Value::Object(sockets))) => Some(sockets),
+        _ => return fail("invalid ready record"),
+    };
+    if let Some(sockets) = sockets {
         for (name, node) in sockets {
             let path = directory.join(name);
             if SOCKETS.contains(&name.as_str())
