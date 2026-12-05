@@ -1,0 +1,382 @@
+//! The compiled prepare/run CLI: no-Python runtime, integrity and cleanup.
+use super::support::*;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn s(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn mock_sandbox() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let mock = exe.parent().unwrap().parent().unwrap().join("examples/mock-sandbox");
+    assert!(mock.is_file(), "missing {}; run `cargo test --locked`, which builds examples", mock.display());
+    mock
+}
+
+fn machine_processes_for(work: &Path) -> Vec<String> {
+    let ps = run(Command::new("/bin/ps").args(["-axo", "pid,pgid,command"]), secs(30));
+    let needle = format!("/{}/", work.file_name().unwrap().to_string_lossy());
+    text(&ps.stdout).lines()
+        .filter(|l| l.contains(&needle) && (l.contains("machine-start") || l.contains("krun-bridge")))
+        .map(|l| l.trim().to_owned()).collect()
+}
+
+fn no_new_guests(before: &BTreeSet<PathBuf>) {
+    assert_eq!(new_guests(before), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn test_compiled_cli_prepare_run_and_replay_without_host_python() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    let nopy = NoPython::new(root);
+    let repo = root.join("repo");
+    let commit = make_fixture_repo(&repo);
+    let before_guests = guests();
+
+    // Confirm poisoned PATH blocks scripts/litevm and seatbelt blocks /usr/bin/python3.
+    let blocked_script = run(nopy.command(root_path("scripts/litevm")).args(["run", "--help"]), secs(15));
+    assert_ne!(code(blocked_script.status), 0);
+    let blocked_abs = run(nopy.seatbelt("/usr/bin/python3").arg("-V"), secs(15));
+    assert_ne!(code(blocked_abs.status), 0);
+    let _ = fs::remove_file(&nopy.marker);
+
+    let seed = root.join("rust-seed");
+    let images = root_path("out/image");
+    let prepare = || {
+        let mut cmd = nopy.seatbelt(cli());
+        cmd.args(["prepare", "--images", s(&images), "--seed", s(&seed)]);
+        cmd
+    };
+    let prep = run(&mut prepare(), secs(120));
+    assert_eq!(code(prep.status), 0, "{}", text(&prep.stderr));
+    assert_eq!(json(&prep.stdout), json!({"seed": s(&fs::canonicalize(&seed).unwrap())}));
+
+    // Second prepare to the same seed must fail without overwriting.
+    let machine_before = fs::read(seed.join("machine.json")).unwrap();
+    let prep_dup = run(&mut prepare(), secs(60));
+    assert_ne!(code(prep_dup.status), 0);
+    assert_eq!(fs::read(seed.join("machine.json")).unwrap(), machine_before);
+
+    let patch = root.join("no-python.patch");
+    let script = "test \"$(cat old.txt)\" = committed\ntest ! -e private.txt\ntest \"$(id -u)\" = 12345\n\
+                  echo \"no-python-rust-edit\" > old.txt\nrm delete-me\nprintf '\\000\\377\\001' > bin.dat\nln -s old.txt link.txt\n";
+    let r = run(nopy.seatbelt(cli()).args(["run", "--seed", s(&seed), "--repo", s(&repo), "--rev", "HEAD",
+                                           "--timeout", "30", "--patch", s(&patch), "--", "sh", "-ec", script]), secs(90));
+    assert_eq!(code(r.status), 0, "{}", text(&r.stderr));
+    assert!(!nopy.marker.exists(), "poisoned host python shim was unexpectedly invoked");
+    let result = json(&r.stdout);
+    let keys: BTreeSet<&str> = result.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    assert_eq!(keys, BTreeSet::from(["commit", "tree", "patch", "sha256", "bytes"]));
+    assert_eq!(result["commit"], commit);
+    assert_eq!(result["patch"], s(&patch));
+    let patch_bytes = fs::read(&patch).unwrap();
+    assert_eq!(result["bytes"], patch_bytes.len());
+    assert_eq!(result["sha256"], sha256_hex(&patch_bytes));
+    assert!(result["bytes"].as_u64().unwrap() > 0);
+
+    // Independently replay the returned patch and confirm the exact tree.
+    let clean = root.join("replay");
+    let cloned = run(Command::new("git").args(["clone", "-q", "--no-local", s(&repo), s(&clean)]), secs(60));
+    assert!(cloned.status.success(), "{}", text(&cloned.stderr));
+    git(&clean, &["apply", "--index", s(&patch)]);
+    assert_eq!(text(&git(&clean, &["write-tree"])).trim(), result["tree"]);
+    assert_eq!(fs::read_to_string(clean.join("old.txt")).unwrap(), "no-python-rust-edit\n");
+    assert_eq!(fs::read(clean.join("bin.dat")).unwrap(), b"\x00\xff\x01");
+    assert!(clean.join("link.txt").is_symlink());
+    assert!(!clean.join("delete-me").exists());
+    assert_eq!(fs::read_to_string(repo.join("old.txt")).unwrap(), "private unstaged change\n");
+    assert_eq!(fs::read_to_string(repo.join("private.txt")).unwrap(), "local only");
+    no_new_guests(&before_guests);
+}
+
+fn root_path(relative: &str) -> PathBuf {
+    root().join(relative)
+}
+
+#[test]
+fn test_named_lifecycle_without_host_python() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let mut nopy = NoPython::new(tmp.path());
+    nopy.env.push(("LITEVM_WORKSPACES", tmp.path().join("workspaces").into_os_string()));
+    let call = |args: &[&str]| -> Vec<u8> {
+        let r = run(nopy.seatbelt(cli()).args(args), secs(60));
+        assert_eq!(code(r.status), 0, "{}", text(&r.stderr));
+        r.stdout
+    };
+    let value = |args: &[&str]| -> Value { json(&call(args)) };
+
+    let created = value(&["create", "nopy"]);
+    struct Stop<'a>(&'a NoPython);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = try_run(self.0.command(cli()).args(["stop", "nopy"]), secs(60));
+        }
+    }
+    let _stop = Stop(&nopy);
+    let running = value(&["start", "nopy"]);
+    assert_eq!(running["state"], "running");
+    assert_eq!(call(&["exec", "nopy", "--", "sh", "-ec", "echo kept > note; cat note"]), b"kept\n");
+    let job = value(&["job-start", "nopy", "--", "sleep", "30"])["job_id"].as_str().unwrap().to_owned();
+    assert_eq!(value(&["job-cancel", "nopy", &job])["state"], "cancelled");
+    assert_eq!(value(&["stop", "nopy"]), created);
+    let resumed = value(&["resume", "nopy"]);
+    assert_ne!(resumed["instance_id"], running["instance_id"]);
+    assert_eq!(call(&["exec", "nopy", "--", "cat", "note"]), b"kept\n");
+    call(&["stop", "nopy"]);
+    let forked = value(&["fork", "nopy", "copy"]);
+    assert_eq!(value(&["recover"]), json!([forked, created]));
+    for name in ["copy", "nopy"] {
+        assert_eq!(value(&["delete", name])["state"], "deleted");
+    }
+    assert!(!nopy.marker.exists(), "poisoned host python shim was unexpectedly invoked");
+}
+
+#[test]
+fn test_baseline_scenarios_empty_patch_concurrency_timeout_no_overwrite_and_dangling_symlink() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    let repo = root.join("repo");
+    let commit = make_fixture_repo(&repo);
+    let base_tree = text(&git(&repo, &["rev-parse", "HEAD^{tree}"])).trim().to_owned();
+    let before_guests = guests();
+    let invoke = |patch: &Path, script: &str, timeout: u32| -> Output {
+        run(Command::new(cli()).args(["run", "--repo", s(&repo), "--timeout", &timeout.to_string(),
+                                      "--patch", s(patch), "--", "sh", "-ec", script]), secs(60))
+    };
+
+    // Concurrent success, unchanged/empty patch, and failure.
+    let (r_edit, r_empty, r_fail) = thread::scope(|sc| {
+        let edit = sc.spawn(|| invoke(&root.join("edit.patch"),
+                                      "echo updated > old.txt; rm delete-me; printf '\\000\\377' > bin; ln -s old.txt sym", 20));
+        let empty = sc.spawn(|| invoke(&root.join("empty.patch"), "echo noop", 20));
+        let fail = sc.spawn(|| invoke(&root.join("fail.patch"), "echo boom >&2; exit 42", 20));
+        (edit.join().unwrap(), empty.join().unwrap(), fail.join().unwrap())
+    });
+    assert_eq!(code(r_edit.status), 0, "{}", text(&r_edit.stderr));
+    assert_eq!(code(r_empty.status), 0, "{}", text(&r_empty.stderr));
+    assert_eq!(code(r_fail.status), 42);
+    assert!(text(&r_fail.stderr).contains("boom"));
+    assert_eq!(r_fail.stdout, b"");
+    assert!(!root.join("fail.patch").exists());
+
+    let empty_json = json(&r_empty.stdout);
+    assert_eq!(empty_json["commit"], commit);
+    assert_eq!(empty_json["tree"], base_tree);
+    assert_eq!(empty_json["bytes"], 0);
+    assert_eq!(empty_json["sha256"], sha256_hex(b""));
+    assert_eq!(fs::read(root.join("empty.patch")).unwrap(), b"");
+    assert!(text(&r_empty.stderr).contains("noop"));
+
+    // Timeout returns 124 and leaves the patch path absent.
+    let r_timeout = invoke(&root.join("timeout.patch"), "sleep 30", 1);
+    assert_eq!(code(r_timeout.status), 124);
+    assert_eq!(r_timeout.stdout, b"");
+    assert!(!root.join("timeout.patch").exists());
+
+    // An existing file and a dangling symlink are never overwritten.
+    let original = fs::read(root.join("edit.patch")).unwrap();
+    assert_eq!(code(invoke(&root.join("edit.patch"), "true", 20).status), 1);
+    assert_eq!(fs::read(root.join("edit.patch")).unwrap(), original);
+    let dangling = root.join("dangling.patch");
+    std::os::unix::fs::symlink(root.join("does-not-exist"), &dangling).unwrap();
+    assert_eq!(code(invoke(&dangling, "true", 20).status), 1);
+    assert!(dangling.is_symlink());
+    assert!(!root.join("does-not-exist").exists());
+
+    // Invocation without the `--` separator and with `--flag=value` works identically.
+    let r_nosep = run(Command::new(cli()).arg("run").arg(format!("--repo={}", s(&repo)))
+        .arg(format!("--patch={}", s(&root.join("nosep.patch")))).args(["sh", "-ec", "echo ok > extra.txt"]), secs(60));
+    assert_eq!(code(r_nosep.status), 0, "{}", text(&r_nosep.stderr));
+    assert!(json(&r_nosep.stdout)["bytes"].as_u64().unwrap() > 0);
+
+    // Argument validation: invalid timeout, empty command, unknown option.
+    let x = root.join("x");
+    let validate = |args: &[&str]| code(run(Command::new(cli()).args(["run", "--repo", s(&repo), "--patch", s(&x)]).args(args), secs(60)).status);
+    assert_eq!(validate(&["--timeout", "0", "--", "true"]), 1);
+    assert_eq!(validate(&["--timeout", "-1", "--", "true"]), 1);
+    assert_eq!(validate(&["--"]), 1);
+    assert_eq!(validate(&["--profile", "bad", "--", "true"]), 2);
+    no_new_guests(&before_guests);
+}
+
+#[test]
+fn test_real_vm_rejects_malformed_guest_git_diff_and_cleans_up() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let repo = tmp.path().join("repo");
+    make_fixture_repo(&repo);
+    let before_guests = guests();
+    let patch = tmp.path().join("malformed.patch");
+    // Benign integrity test: guest sets diff.noprefix=true so git diff omits a/ and b/ prefixes.
+    // Host independent `git apply --cached` must reject it and publish nothing.
+    let r = run(Command::new(cli()).args(["run", "--repo", s(&repo), "--timeout", "30", "--patch", s(&patch),
+                                          "--", "sh", "-ec", "git config diff.noprefix true; echo tampered > old.txt"]), secs(60));
+    assert_ne!(code(r.status), 0);
+    assert_eq!(r.stdout, b"");
+    assert!(!patch.exists());
+    assert_eq!(fs::read_to_string(repo.join("old.txt")).unwrap(), "private unstaged change\n");
+    no_new_guests(&before_guests);
+}
+
+#[test]
+fn test_mock_sandbox_rejects_forged_tree_and_traversal_patches() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    let checkout = root.join("mock-checkout");
+    let tools = checkout.join("target/release");
+    fs::create_dir_all(&tools).unwrap();
+    fs::create_dir(checkout.join("out")).unwrap();
+    fs::copy(cli(), tools.join("litevm")).unwrap();
+    fs::create_dir(checkout.join("out/litevm-seed")).unwrap();
+    fs::copy(mock_sandbox(), tools.join("sandbox")).unwrap();
+    let repo = root.join("repo");
+    make_fixture_repo(&repo);
+    let before_guests = guests();
+
+    for (mode, expect) in [
+        ("wrong_tree", "does not reproduce guest tree"),
+        ("empty_mismatch", "does not reproduce guest tree"),
+        ("bad_hex", "does not reproduce guest tree"),
+        ("traversal", ""),
+    ] {
+        let patch = root.join(format!("{mode}.patch"));
+        let r = run(Command::new(tools.join("litevm")).args(["run", "--repo", s(&repo), "--patch", s(&patch), "--", "true"])
+            .env("MOCK_MODE", mode), secs(30));
+        assert_ne!(code(r.status), 0, "mode {mode} unexpectedly succeeded");
+        assert_eq!(r.stdout, b"");
+        assert!(!patch.exists(), "mode {mode} published a patch");
+        if !expect.is_empty() {
+            assert!(text(&r.stderr).contains(expect), "{mode}: {}", text(&r.stderr));
+        }
+    }
+    no_new_guests(&before_guests);
+}
+
+#[test]
+fn test_sigterm_cleans_up_temp_workspace_and_exits_143() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let repo = tmp.path().join("repo");
+    make_fixture_repo(&repo);
+    let before_guests = guests();
+    let patch = tmp.path().join("killed.patch");
+    let mut proc = Spawned(Command::new(cli())
+        .args(["run", "--repo", s(&repo), "--timeout", "30", "--patch", s(&patch), "--", "sh", "-ec", "echo started >&2; sleep 30"])
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut stderr = proc.0.stderr.take().unwrap();
+    let deadline = Instant::now() + secs(15);
+    let mut seen = Vec::new();
+    while !text(&seen).contains("started") {
+        assert!(readable(&stderr, deadline.saturating_duration_since(Instant::now())), "guest did not start in time");
+        let mut chunk = [0; 1024];
+        let n = stderr.read(&mut chunk).unwrap();
+        if n == 0 {
+            break;
+        }
+        seen.extend_from_slice(&chunk[..n]);
+    }
+    let new_dirs = new_guests(&before_guests);
+    assert_eq!(new_dirs.len(), 1);
+    let owned = &new_dirs[0];
+    unsafe { libc::kill(proc.0.id() as i32, libc::SIGTERM) };
+    let rc = proc.wait(secs(15));
+    assert_eq!(rc, 143);
+    assert!(!patch.exists());
+    assert!(!owned.exists());
+    assert_eq!(machine_processes_for(owned), Vec::<String>::new());
+    no_new_guests(&before_guests);
+}
+
+#[test]
+fn test_submodule_checkout_rejected() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let sub = tmp.path().join("sub");
+    make_fixture_repo(&sub);
+    let repo = tmp.path().join("parent");
+    make_fixture_repo(&repo);
+    git(&repo, &["-c", "protocol.file.allow=always", "submodule", "-q", "add", s(&sub), "child"]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "sub"]);
+    let r = run(Command::new(cli()).args(["run", "--repo", s(&repo), "--patch", s(&tmp.path().join("sub.patch")), "--", "true"]), secs(30));
+    assert_eq!(code(r.status), 1);
+    assert!(text(&r.stderr).contains("submodule checkouts are unsupported"));
+}
+
+/// The compiled-CLI row of the Python test of the same name, which keeps the baseline and wrapper rows.
+#[test]
+fn test_timeout_python_int_spelling_parity() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    let nopy = NoPython::new(root);
+    let repo = root.join("timeout-repo");
+    make_fixture_repo(&repo);
+    let before_guests = guests();
+    let invoke = |args: &[&str], cwd: &Path| run(nopy.seatbelt(cli()).args(args).current_dir(cwd), secs(60));
+
+    let nines_4301 = "9".repeat(4301);
+    let nines_40 = "9".repeat(40);
+    // Distinguish an invalid int (exit 2) from a valid int out of range (exit 1).
+    let error_cases: [(&str, &str, i32); 18] = [
+        ("leading-underscore", "_10", 2),
+        ("trailing-underscore", "10_", 2),
+        ("double-underscore", "1__0", 2),
+        ("sign-underscore", "+_10", 2),
+        ("space-after-plus", "+ 10", 2),
+        ("space-after-minus", "- 10", 2),
+        ("neg-unicode-float", "-.５", 2),
+        ("superscript-two", "²", 2),
+        ("circled-one", "①", 2),
+        ("hex-literal", "0x10", 2),
+        ("over-digit-limit", &nines_4301, 2),
+        ("zero-underscore", "0_0", 1),
+        ("neg-zero-underscore", "-0_0", 1),
+        ("neg-underscore", "-1_000", 1),
+        ("neg-fullwidth", "-３０", 1),
+        ("above-max-underscore", "2_147_484", 1),
+        ("above-max-fullwidth", "２_１４７_４８４", 1),
+        ("huge-valid-int", &nines_40, 1),
+    ];
+    for (case, timeout, expected) in error_cases {
+        let cwd = root.join(format!("to-err-{case}-rust"));
+        fs::create_dir(&cwd).unwrap();
+        let res = invoke(&["run", "--repo", s(&repo), "--patch", "p", "--timeout", timeout, "--", "true"], &cwd);
+        assert_eq!(code(res.status), expected, "{case}: stderr={}", text(&res.stderr));
+        assert_eq!(fs::read_dir(&cwd).unwrap().count(), 0);
+    }
+
+    // Valid Python int spellings execute real guests and publish matching empty patches.
+    let seed = seed();
+    let valid_cases: [(&str, &[&str]); 4] = [
+        ("underscore", &["--timeout", "1_000"]),
+        ("fullwidth", &["--timeout", "３０"]),
+        ("ws-sign-arabic-underscore", &["--timeout", " \t+٣_٠\u{3000}"]),
+        ("attached-fullwidth", &["--timeout=３０"]),
+    ];
+    for (case, timeout_args) in valid_cases {
+        let cwd = root.join(format!("to-ok-{case}-rust"));
+        fs::create_dir(&cwd).unwrap();
+        let args = [&["run", "--repo", s(&repo), "--seed", s(&seed), "--patch", "ok.patch"], timeout_args, &["--", "true"]].concat();
+        let res = invoke(&args, &cwd);
+        assert_eq!(code(res.status), 0, "{case}: {}", text(&res.stderr));
+        assert_eq!(json(&res.stdout)["bytes"], 0);
+        assert_eq!(fs::read(cwd.join("ok.patch")).unwrap(), b"");
+    }
+    no_new_guests(&before_guests);
+}

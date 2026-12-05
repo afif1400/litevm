@@ -14,3 +14,7 @@ libc = "0.2"
 
 [profile.release]
 strip = true
+
+[[example]]
+name = "mock-sandbox"
+path = "tests/fakes/mock_sandbox.rs"
