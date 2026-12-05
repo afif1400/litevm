@@ -166,7 +166,7 @@ fn test_controller_expires_stalled_handshake_after_client_loss() {
     let cli = pilot_cli(&checkout);
     let tools = checkout.join("target/release");
     fs::hard_link(release("sandbox"), tools.join("sandbox")).unwrap();
-    write_exec(&tools.join("krun-bridge"), "#!/bin/sh\necho $$ >&2\nnc -U \"$1\"\nsleep 120\n", 0o700);
+    fs::copy(mock_sandbox(), tools.join("krun-bridge")).unwrap();
     let log = t.root.join("stalled/boot.log");
     let pid = |log: &Path| fs::read_to_string(log).ok().map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
@@ -182,7 +182,7 @@ fn test_controller_expires_stalled_handshake_after_client_loss() {
         }
     };
     let end = Instant::now() + Duration::from_secs(20);
-    while t.record(&["status", "stalled"])["state"] == "busy" {
+    while field(&t.record(&["status", "stalled"]), "state") == "busy" {
         assert!(Instant::now() < end, "stalled startup kept the lock");
         thread::sleep(Duration::from_millis(100));
     }

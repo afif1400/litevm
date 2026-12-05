@@ -173,14 +173,20 @@ fn test_control_during_ordinary_named_exec() {
         .args(["exec", "one", "--", "sh", "-ec", "echo ready; while ! test -f release; do sleep .05; done"])
         .stdout(Stdio::piped()).spawn().unwrap());
     let mut stdout = BufReader::new(foreground.0.stdout.take().unwrap());
-    assert!(readable(stdout.get_ref(), Duration::from_secs(5)));
-    let mut line = Vec::new();
-    stdout.read_until(b'\n', &mut line).unwrap();
-    assert_eq!(line, b"ready\n");
-    assert_eq!(t.status(&job)["state"], "running");
-    assert_eq!(t.cancel(&job)["state"], "cancelled");
+    // Python's try/finally: release the guest command even when a check fails.
+    let checks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(readable(stdout.get_ref(), Duration::from_secs(5)));
+        let mut line = Vec::new();
+        stdout.read_until(b'\n', &mut line).unwrap();
+        assert_eq!(line, b"ready\n");
+        assert_eq!(t.status(&job)["state"], "running");
+        assert_eq!(t.cancel(&job)["state"], "cancelled");
+    }));
     t.start("touch release");
     assert_eq!(foreground.wait(Duration::from_secs(5)), 0);
+    if let Err(failed) = checks {
+        std::panic::resume_unwind(failed);
+    }
 }
 
 #[test]

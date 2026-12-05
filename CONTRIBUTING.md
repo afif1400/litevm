@@ -22,14 +22,14 @@ Setup verifies the inputs, builds the Rust host (`litevm`, `sandbox`, `pool`) an
 
 ## Test
 
-Run both suites from the checkout root after setup. Both start real VMs. `cargo test` runs the unit tests and the `vm` integration test in `tests/vm.rs`, which drives `target/release/litevm` and fails with a hint if the build or the seed is missing. The Python suite keeps the installer, release-candidate and patch-replay tests and the comparisons against the old Python CLI.
+Run both suites from the checkout root after setup. Both start real VMs. `cargo test` runs the unit tests and the `vm` integration test in `tests/vm.rs`, which drives `target/release/litevm` and fails with a hint if the build or the seed is missing. `cargo test` does not rebuild that binary, so run `scripts/setup-local` again after changing `src/`. The tests also need `git` and `mke2fs` on `PATH`; after a source build, run `export PATH="$PWD/target/release:$PATH"` first. The Python suite keeps the installer, release-candidate and patch-replay tests and the comparisons against the old Python CLI.
 
 ```sh
 cargo test --locked
 python3 -m unittest discover -s tests
 ```
 
-For quick feedback, run only the unit tests, which boot nothing, or one area of the `vm` test by name. The `recovery` tests use private stores and boot nothing either. Run plain `cargo test --locked` once before selecting the `cli` tests, because only that builds the mock helper they use.
+For quick feedback, run only the unit tests, which boot nothing, or one area of the `vm` test by name. The `recovery` tests use private stores and boot nothing either. Run plain `cargo test --locked` once before selecting the `cli` or `lifecycle` tests, because only that builds the mock helper they use.
 
 ```sh
 cargo test --locked --lib --bins
