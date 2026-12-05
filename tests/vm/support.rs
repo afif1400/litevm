@@ -51,6 +51,11 @@ pub fn tempdir() -> tempfile::TempDir {
 
 /// `subprocess.run(..., capture_output=True, timeout=...)`: kills the child and fails on expiry.
 pub fn run(cmd: &mut Command, timeout: Duration) -> Output {
+    try_run(cmd, timeout).unwrap_or_else(|| panic!("{cmd:?} timed out after {timeout:?}"))
+}
+
+/// `run` for cleanup code, which must not panic while a failed test unwinds.
+pub fn try_run(cmd: &mut Command, timeout: Duration) -> Option<Output> {
     let deadline = Instant::now() + timeout;
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
         .unwrap_or_else(|e| panic!("spawn {cmd:?}: {e}"));
@@ -59,13 +64,10 @@ pub fn run(cmd: &mut Command, timeout: Duration) -> Output {
     let Some(status) = wait(&mut child, timeout) else {
         let _ = child.kill();
         let _ = child.wait();
-        panic!("{cmd:?} timed out after {timeout:?}");
+        return None;
     };
-    let mut collect = |rx: mpsc::Receiver<Vec<u8>>| {
-        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or_else(|_| panic!("{cmd:?} output still open after {timeout:?}"))
-    };
-    Output { status, stdout: collect(stdout), stderr: collect(stderr) }
+    let collect = |rx: mpsc::Receiver<Vec<u8>>| rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
+    Some(Output { status, stdout: collect(stdout)?, stderr: collect(stderr)? })
 }
 
 pub fn drain(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {

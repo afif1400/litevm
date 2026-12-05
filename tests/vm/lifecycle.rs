@@ -62,7 +62,7 @@ impl Drop for Lifecycle {
             let workspace = workspace.unwrap().path();
             if workspace.join("instance.json").exists() {
                 let name = workspace.file_name().unwrap().to_str().unwrap().to_owned();
-                let _ = run(self.command(&cli()).args(["stop", &name]), Duration::from_secs(30));
+                let _ = try_run(self.command(&cli()).args(["stop", &name]), Duration::from_secs(30));
             }
         }
     }
