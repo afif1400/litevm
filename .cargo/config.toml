@@ -1,2 +1,5 @@
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+
+[alias]
+release-inputs = "run --quiet --locked --release --target-dir target-tools --bin litevm-build --"
