@@ -210,7 +210,8 @@ fn test_bridge_returns_freed_memory_unless_host_opts_out() {
         }
         let result = run(&mut cmd, Duration::from_secs(30));
         assert_ne!(code(result.status), 0);
-        assert!(fs::read_to_string(t.root.join(name).join("boot.log")).unwrap().contains(expected));
+        let log = fs::read_to_string(t.root.join(name).join("boot.log")).unwrap();
+        assert!(log.contains(expected), "{expected:?} not in {log:?}");
     }
 }
 
