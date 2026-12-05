@@ -8,6 +8,18 @@ Follow [release/README.md](release/README.md). Its recipe downloads the kernel, 
 
 `scripts/setup-local` is a faster path for a Mac that already holds the files listed in `assets/SHA256SUMS`. A fresh clone does not have them.
 
+### Faster setup on the pilot Mac
+
+Use an Apple Silicon Mac with APFS, rustup, Rust with the aarch64-unknown-linux-musl target, Xcode command-line tools, a running Docker daemon, Python 3.8+, Git with SHA-1 object-format support and mke2fs on PATH. This checkout also needs the local kernel, root filesystem and libkrun libraries whose hashes are in `assets/SHA256SUMS`. The pilot Mac stores them under `~/Library/Application Support/agent-workspace/dev-assets-v1`. They are separate from Git. The setup script accepts an alternate asset directory as its first argument.
+
+```sh
+scripts/setup-local
+python3 scripts/litevm_smoke.py
+target/release/litevm --help
+```
+
+Setup verifies the inputs, builds the Rust host (`litevm`, `sandbox`, `pool`) and guest, assembles the initramfs, builds and signs the VM helpers locally, and imports a seed on first use. Docker and Python 3 are used at build time (e.g. `scripts/initrd.py`). Once built, `target/release/litevm prepare` and `target/release/litevm run` run as a compiled Rust CLI with no host Python runtime dependency — they require only `git`, `mke2fs` (for `prepare`), and the local `sandbox`/`krun-bridge` helpers with bundled `libkrun` libraries. `scripts/litevm` routes `prepare` and `run` directly to `target/release/litevm`, while named workspace/job/recovery verbs and `scripts/patch_replay.py` remain Python-backed (and are also delegated when invoked via `target/release/litevm`). Each agent job runs in libkrun. The Rust runtime also includes a lower-level Apple Virtualization.framework backend and a pool experiment.
+
 ## Test
 
 Run both suites from the checkout root after setup. The Python suite starts real VMs.
