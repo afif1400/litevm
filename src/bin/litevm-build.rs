@@ -191,7 +191,7 @@ fn extract(archive: &Path, member: &str) -> Result<Vec<u8>> {
         output(cmd.arg(flags).arg(archive).arg(member))
     };
     let mut member = member.to_string();
-    loop {
+    for _ in 0..8 {
         let listing = String::from_utf8_lossy(&tar("-tvf", &member)?).into_owned();
         let line = listing.lines().next().unwrap_or("");
         let symlink = line.starts_with('l').then(|| line.split_once(&format!(" {member} -> "))).flatten();
@@ -205,6 +205,7 @@ fn extract(archive: &Path, member: &str) -> Result<Vec<u8>> {
             _ => return tar("-xOf", &member),
         };
     }
+    Err(format!("too many links while resolving {member} in {}", archive.display()))
 }
 
 fn unpack(archives: &BTreeMap<String, Source>, files: &BTreeMap<String, String>, cache: &Path, staging: &Path) -> Result<()> {
