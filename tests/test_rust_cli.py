@@ -1,6 +1,4 @@
-"""Verify the compiled Rust prepare/run CLI: parity, no-Python runtime, and integrity."""
-from concurrent.futures import ThreadPoolExecutor
-import hashlib
+"""Compare the compiled Rust CLI with the Python baseline and wrapper, including interruption cleanup."""
 import json
 import os
 from pathlib import Path
@@ -24,14 +22,6 @@ SEATBELT_DENY_PYTHON = (
     '(version 1)(allow default)'
     '(deny process-exec (regex #"/(python[0-9.]*|Python)$"))'
 )
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def make_fixture_repo(path: Path) -> str:
@@ -82,422 +72,6 @@ class RustCliTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def test_compiled_cli_prepare_run_and_replay_without_host_python(self):
-        env, marker = make_no_python_env(self.root)
-        repo = self.root / "repo"
-        commit = make_fixture_repo(repo)
-        before_guests = set(Path("/tmp").glob("agent-vm-*"))
-
-        # Confirm poisoned PATH blocks scripts/litevm and seatbelt blocks /usr/bin/python3.
-        blocked_script = subprocess.run(
-            [SCRIPT_CLI, "run", "--help"], env=env, capture_output=True, timeout=15
-        )
-        self.assertNotEqual(blocked_script.returncode, 0)
-
-        blocked_abs = subprocess.run(
-            ["/usr/bin/sandbox-exec", "-p", SEATBELT_DENY_PYTHON, "/usr/bin/python3", "-V"],
-            env=env,
-            capture_output=True,
-            timeout=15,
-        )
-        self.assertNotEqual(blocked_abs.returncode, 0)
-        marker.unlink(missing_ok=True)
-
-        # 1. prepare under kernel seatbelt Python denial + minimal PATH without Python.
-        seed = self.root / "rust-seed"
-        prep = subprocess.run(
-            [
-                "/usr/bin/sandbox-exec",
-                "-p",
-                SEATBELT_DENY_PYTHON,
-                str(RUST_CLI),
-                "prepare",
-                "--images",
-                str(IMAGES_DIR),
-                "--seed",
-                str(seed),
-            ],
-            env=env,
-            capture_output=True,
-            timeout=120,
-        )
-        self.assertEqual(prep.returncode, 0, prep.stderr.decode(errors="replace"))
-        prep_json = json.loads(prep.stdout)
-        self.assertEqual(prep_json, {"seed": str(seed.resolve())})
-
-        # Second prepare to the same seed must fail without overwriting.
-        machine_before = (seed / "machine.json").read_bytes()
-        prep_dup = subprocess.run(
-            [
-                "/usr/bin/sandbox-exec",
-                "-p",
-                SEATBELT_DENY_PYTHON,
-                str(RUST_CLI),
-                "prepare",
-                "--images",
-                str(IMAGES_DIR),
-                "--seed",
-                str(seed),
-            ],
-            env=env,
-            capture_output=True,
-            timeout=60,
-        )
-        self.assertNotEqual(prep_dup.returncode, 0)
-        self.assertEqual((seed / "machine.json").read_bytes(), machine_before)
-
-        # 2. run under kernel seatbelt Python denial + minimal PATH without Python.
-        patch = self.root / "no-python.patch"
-        run = subprocess.run(
-            [
-                "/usr/bin/sandbox-exec",
-                "-p",
-                SEATBELT_DENY_PYTHON,
-                str(RUST_CLI),
-                "run",
-                "--seed",
-                str(seed),
-                "--repo",
-                str(repo),
-                "--rev",
-                "HEAD",
-                "--timeout",
-                "30",
-                "--patch",
-                str(patch),
-                "--",
-                "sh",
-                "-ec",
-                (
-                    'test "$(cat old.txt)" = committed\n'
-                    "test ! -e private.txt\n"
-                    'test "$(id -u)" = 12345\n'
-                    'echo "no-python-rust-edit" > old.txt\n'
-                    "rm delete-me\n"
-                    "printf '\\000\\377\\001' > bin.dat\n"
-                    "ln -s old.txt link.txt\n"
-                ),
-            ],
-            env=env,
-            capture_output=True,
-            timeout=90,
-        )
-        self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
-        self.assertFalse(marker.exists(), "poisoned host python shim was unexpectedly invoked")
-        result = json.loads(run.stdout)
-        self.assertEqual(set(result), {"commit", "tree", "patch", "sha256", "bytes"})
-        self.assertEqual(result["commit"], commit)
-        self.assertEqual(result["patch"], str(patch.absolute()))
-        self.assertEqual(result["bytes"], len(patch.read_bytes()))
-        self.assertEqual(result["sha256"], sha256_file(patch))
-        self.assertGreater(result["bytes"], 0)
-
-        # 3. Independently replay the returned patch and confirm exact tree.
-        clean = self.root / "replay"
-        subprocess.run(["git", "clone", "-q", "--no-local", repo, clean], check=True)
-        subprocess.run(["git", "-C", clean, "apply", "--index", patch], check=True)
-        replayed_tree = (
-            subprocess.check_output(["git", "-C", clean, "write-tree"]).decode().strip()
-        )
-        self.assertEqual(replayed_tree, result["tree"])
-        self.assertEqual((clean / "old.txt").read_text(), "no-python-rust-edit\n")
-        self.assertEqual((clean / "bin.dat").read_bytes(), b"\x00\xff\x01")
-        self.assertTrue((clean / "link.txt").is_symlink())
-        self.assertFalse((clean / "delete-me").exists())
-        self.assertEqual((repo / "old.txt").read_text(), "private unstaged change\n")
-        self.assertEqual((repo / "private.txt").read_text(), "local only")
-        self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
-
-    def test_named_lifecycle_without_host_python(self):
-        env, marker = make_no_python_env(self.root)
-        env["LITEVM_WORKSPACES"] = str(self.root / "workspaces")
-
-        def cli(*args):
-            r = subprocess.run(
-                ["/usr/bin/sandbox-exec", "-p", SEATBELT_DENY_PYTHON, str(RUST_CLI), *args],
-                env=env,
-                capture_output=True,
-                timeout=60,
-            )
-            self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
-            return r.stdout
-
-        created = json.loads(cli("create", "nopy"))
-        self.addCleanup(subprocess.run, [RUST_CLI, "stop", "nopy"], env=env, capture_output=True)
-        running = json.loads(cli("start", "nopy"))
-        self.assertEqual(running["state"], "running")
-        self.assertEqual(cli("exec", "nopy", "--", "sh", "-ec", "echo kept > note; cat note"), b"kept\n")
-        job = json.loads(cli("job-start", "nopy", "--", "sleep", "30"))["job_id"]
-        self.assertEqual(json.loads(cli("job-cancel", "nopy", job))["state"], "cancelled")
-        self.assertEqual(json.loads(cli("stop", "nopy")), created)
-        resumed = json.loads(cli("resume", "nopy"))
-        self.assertNotEqual(resumed["instance_id"], running["instance_id"])
-        self.assertEqual(cli("exec", "nopy", "--", "cat", "note"), b"kept\n")
-        cli("stop", "nopy")
-        forked = json.loads(cli("fork", "nopy", "copy"))
-        self.assertEqual(json.loads(cli("recover")), [forked, created])
-        for name in ("copy", "nopy"):
-            self.assertEqual(json.loads(cli("delete", name))["state"], "deleted")
-        self.assertFalse(marker.exists(), "poisoned host python shim was unexpectedly invoked")
-
-    def test_baseline_scenarios_empty_patch_concurrency_timeout_no_overwrite_and_dangling_symlink(self):
-        repo = self.root / "repo"
-        commit = make_fixture_repo(repo)
-        base_tree = (
-            subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD^{tree}"])
-            .decode()
-            .strip()
-        )
-        before_guests = set(Path("/tmp").glob("agent-vm-*"))
-
-        def invoke(cli, patch_path, script, timeout=20, extra=()):
-            return subprocess.run(
-                [
-                    str(cli),
-                    "run",
-                    "--repo",
-                    str(repo),
-                    "--timeout",
-                    str(timeout),
-                    "--patch",
-                    str(patch_path),
-                    *extra,
-                    "--",
-                    "sh",
-                    "-ec",
-                    script,
-                ],
-                capture_output=True,
-                timeout=60,
-            )
-
-        # Concurrent success, unchanged/empty patch, and failure.
-        with ThreadPoolExecutor(3) as pool:
-            f_edit = pool.submit(
-                invoke,
-                RUST_CLI,
-                self.root / "edit.patch",
-                "echo updated > old.txt; rm delete-me; printf '\\000\\377' > bin; ln -s old.txt sym",
-            )
-            f_empty = pool.submit(invoke, RUST_CLI, self.root / "empty.patch", "echo noop")
-            f_fail = pool.submit(invoke, RUST_CLI, self.root / "fail.patch", "echo boom >&2; exit 42")
-            r_edit, r_empty, r_fail = f_edit.result(), f_empty.result(), f_fail.result()
-
-        self.assertEqual(r_edit.returncode, 0, r_edit.stderr)
-        self.assertEqual(r_empty.returncode, 0, r_empty.stderr)
-        self.assertEqual(r_fail.returncode, 42)
-        self.assertIn(b"boom", r_fail.stderr)
-        self.assertEqual(r_fail.stdout, b"")
-        self.assertFalse((self.root / "fail.patch").exists())
-
-        empty_json = json.loads(r_empty.stdout)
-        self.assertEqual(empty_json["commit"], commit)
-        self.assertEqual(empty_json["tree"], base_tree)
-        self.assertEqual(empty_json["bytes"], 0)
-        self.assertEqual(empty_json["sha256"], hashlib.sha256(b"").hexdigest())
-        self.assertEqual((self.root / "empty.patch").read_bytes(), b"")
-        self.assertIn(b"noop", r_empty.stderr)
-
-        # Timeout returns 124 and leaves patch path absent.
-        r_timeout = invoke(RUST_CLI, self.root / "timeout.patch", "sleep 30", timeout=1)
-        self.assertEqual(r_timeout.returncode, 124)
-        self.assertEqual(r_timeout.stdout, b"")
-        self.assertFalse((self.root / "timeout.patch").exists())
-
-        # Existing file and dangling symlink are never overwritten.
-        original = (self.root / "edit.patch").read_bytes()
-        r_dup = invoke(RUST_CLI, self.root / "edit.patch", "true")
-        self.assertEqual(r_dup.returncode, 1)
-        self.assertEqual((self.root / "edit.patch").read_bytes(), original)
-
-        dangling = self.root / "dangling.patch"
-        dangling.symlink_to(self.root / "does-not-exist")
-        r_dangling = invoke(RUST_CLI, dangling, "true")
-        self.assertEqual(r_dangling.returncode, 1)
-        self.assertTrue(dangling.is_symlink())
-        self.assertFalse((self.root / "does-not-exist").exists())
-
-        # Invocation without `--` separator and with `--flag=value` works identically.
-        r_nosep = subprocess.run(
-            [
-                str(RUST_CLI),
-                "run",
-                f"--repo={repo}",
-                f"--patch={self.root / 'nosep.patch'}",
-                "sh",
-                "-ec",
-                "echo ok > extra.txt",
-            ],
-            capture_output=True,
-            timeout=60,
-        )
-        self.assertEqual(r_nosep.returncode, 0, r_nosep.stderr)
-        self.assertGreater(json.loads(r_nosep.stdout)["bytes"], 0)
-
-        # Arg validation: invalid timeout, empty command, unknown option.
-        self.assertEqual(
-            subprocess.run(
-                [str(RUST_CLI), "run", "--repo", str(repo), "--patch", str(self.root / "x"), "--timeout", "0", "--", "true"],
-                capture_output=True,
-            ).returncode,
-            1,
-        )
-        self.assertEqual(
-            subprocess.run(
-                [str(RUST_CLI), "run", "--repo", str(repo), "--patch", str(self.root / "x"), "--timeout", "-1", "--", "true"],
-                capture_output=True,
-            ).returncode,
-            1,
-        )
-        self.assertEqual(
-            subprocess.run(
-                [str(RUST_CLI), "run", "--repo", str(repo), "--patch", str(self.root / "x"), "--"],
-                capture_output=True,
-            ).returncode,
-            1,
-        )
-        self.assertEqual(
-            subprocess.run(
-                [str(RUST_CLI), "run", "--repo", str(repo), "--patch", str(self.root / "x"), "--profile", "bad", "--", "true"],
-                capture_output=True,
-            ).returncode,
-            2,
-        )
-        self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
-
-    def test_real_vm_rejects_malformed_guest_git_diff_and_cleans_up(self):
-        repo = self.root / "repo"
-        make_fixture_repo(repo)
-        before_guests = set(Path("/tmp").glob("agent-vm-*"))
-        patch = self.root / "malformed.patch"
-
-        # Benign integrity test: guest sets diff.noprefix=true so git diff omits a/ and b/ prefixes.
-        # Host independent `git apply --cached` must reject it and publish nothing.
-        r = subprocess.run(
-            [
-                str(RUST_CLI),
-                "run",
-                "--repo",
-                str(repo),
-                "--timeout",
-                "30",
-                "--patch",
-                str(patch),
-                "--",
-                "sh",
-                "-ec",
-                "git config diff.noprefix true; echo tampered > old.txt",
-            ],
-            capture_output=True,
-            timeout=60,
-        )
-        self.assertNotEqual(r.returncode, 0)
-        self.assertEqual(r.stdout, b"")
-        self.assertFalse(patch.exists())
-        self.assertEqual((repo / "old.txt").read_text(), "private unstaged change\n")
-        self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
-
-    def test_mock_sandbox_rejects_forged_tree_and_traversal_patches(self):
-        # Set up an isolated checkout with a real compiled litevm binary and a benign mock sandbox
-        # that replies with forged patches to exercise host-side verification end to end.
-        checkout = self.root / "mock-checkout"
-        tools = checkout / "target/release"
-        tools.mkdir(parents=True)
-        (checkout / "out").mkdir()
-        shutil.copy2(RUST_CLI, tools / "litevm")
-        seed = checkout / "out/litevm-seed"
-        seed.mkdir()
-
-        mock_sandbox = tools / "sandbox"
-        mock_sandbox.write_text(
-            "#!/usr/bin/env python3\n"
-            "import os, socket, struct, sys\n"
-            "def read_exact(s, n):\n"
-            "    buf = bytearray()\n"
-            "    while len(buf) < n:\n"
-            "        chunk = s.recv(n - len(buf))\n"
-            "        if not chunk: raise EOFError()\n"
-            "        buf.extend(chunk)\n"
-            "    return bytes(buf)\n"
-            "def read_frame(s):\n"
-            "    n, = struct.unpack('>I', read_exact(s, 4))\n"
-            "    return read_exact(s, n)\n"
-            "def write_frame(s, b):\n"
-            "    s.sendall(struct.pack('>I', len(b)) + b)\n"
-            "def reply(s, code, out=b'', err=b''):\n"
-            "    s.sendall(struct.pack('>I', code))\n"
-            "    write_frame(s, out)\n"
-            "    write_frame(s, err)\n"
-            "op = sys.argv[1]\n"
-            "if op == 'machine-branch':\n"
-            "    os.makedirs(sys.argv[3], exist_ok=True)\n"
-            "    sys.exit(0)\n"
-            "if op == 'machine-start':\n"
-            "    sock_path = sys.argv[3]\n"
-            "    mode = os.environ['MOCK_MODE']\n"
-            "    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
-            "    srv.bind(sock_path)\n"
-            "    srv.listen(8)\n"
-            "    while True:\n"
-            "        conn, _ = srv.accept()\n"
-            "        with conn:\n"
-            "            req = read_frame(conn)\n"
-            "            if req == b'\\0workspace-stop-v1':\n"
-            "                reply(conn, 0)\n"
-            "                sys.exit(0)\n"
-            "            if req.startswith(b'\\0deadline-ms-v1\\0'):\n"
-            "                reply(conn, 0)\n"
-            "                continue\n"
-            "            if b'git write-tree' in req and b'git add' in req:\n"
-            "                if mode == 'bad_hex':\n"
-            "                    reply(conn, 0, b'not-a-valid-sha1\\n')\n"
-            "                else:\n"
-            "                    reply(conn, 0, b'1' * 40 + b'\\n')\n"
-            "            elif b'git diff --cached' in req:\n"
-            "                if mode == 'empty_mismatch':\n"
-            "                    reply(conn, 0, b'')\n"
-            "                elif mode == 'traversal':\n"
-            "                    reply(conn, 0, b'diff --git a/../escape b/../escape\\nnew file mode 100644\\nindex 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\\n')\n"
-            "                else:\n"
-            "                    reply(conn, 0, b'diff --git a/old.txt b/old.txt\\nindex 6827c85c9be7f29d18b4238867010c324a5e4d23..d00491fd7e5bb6fa28c517a0bb32b8b506539d4d 100644\\n--- a/old.txt\\n+++ b/old.txt\\n@@ -1 +1 @@\\n-committed\\n+1\\n')\n"
-            "            else:\n"
-            "                reply(conn, 0)\n"
-        )
-        mock_sandbox.chmod(0o755)
-
-        repo = self.root / "repo"
-        make_fixture_repo(repo)
-        before_guests = set(Path("/tmp").glob("agent-vm-*"))
-
-        for mode, expect in (
-            ("wrong_tree", b"does not reproduce guest tree"),
-            ("empty_mismatch", b"does not reproduce guest tree"),
-            ("bad_hex", b"does not reproduce guest tree"),
-            ("traversal", b""),
-        ):
-            patch = self.root / f"{mode}.patch"
-            r = subprocess.run(
-                [
-                    str(tools / "litevm"),
-                    "run",
-                    "--repo",
-                    str(repo),
-                    "--patch",
-                    str(patch),
-                    "--",
-                    "true",
-                ],
-                env=dict(os.environ, MOCK_MODE=mode),
-                capture_output=True,
-                timeout=30,
-            )
-            self.assertNotEqual(r.returncode, 0, f"mode {mode} unexpectedly succeeded")
-            self.assertEqual(r.stdout, b"")
-            self.assertFalse(patch.exists(), f"mode {mode} published a patch")
-            if expect:
-                self.assertIn(expect, r.stderr)
-        self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
-
     def _machine_processes_for(self, work: Path):
         ps = subprocess.check_output(["/bin/ps", "-axo", "pid,pgid,command"]).decode(errors="replace")
         needle = f"/{work.name}/"
@@ -529,58 +103,6 @@ class RustCliTests(unittest.TestCase):
             os.symlink(ROOT / "target", base_dir / "target")
             os.symlink(ROOT / "out", base_dir / "out")
         return base_dir / "scripts/litevm"
-
-    def test_sigterm_cleans_up_temp_workspace_and_exits_143(self):
-        repo = self.root / "repo"
-        make_fixture_repo(repo)
-        before_guests = set(Path("/tmp").glob("agent-vm-*"))
-        patch = self.root / "killed.patch"
-
-        proc = subprocess.Popen(
-            [
-                str(RUST_CLI),
-                "run",
-                "--repo",
-                str(repo),
-                "--timeout",
-                "30",
-                "--patch",
-                str(patch),
-                "--",
-                "sh",
-                "-ec",
-                "echo started >&2; sleep 30",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        owned = None
-        try:
-            deadline = time.monotonic() + 15
-            seen = b""
-            while b"started" not in seen:
-                self.assertLess(time.monotonic(), deadline, "guest did not start in time")
-                chunk = proc.stderr.read1(1024) if hasattr(proc.stderr, "read1") else proc.stderr.read(8)
-                if not chunk:
-                    break
-                seen += chunk
-            new_dirs = set(Path("/tmp").glob("agent-vm-*")) - before_guests
-            self.assertEqual(len(new_dirs), 1)
-            owned = next(iter(new_dirs))
-            proc.send_signal(signal.SIGTERM)
-            rc = proc.wait(timeout=15)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            proc.stdout.close()
-            proc.stderr.close()
-
-        self.assertEqual(rc, 143)
-        self.assertFalse(patch.exists())
-        self.assertFalse(owned.exists())
-        self.assertEqual(self._machine_processes_for(owned), [])
-        self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
 
     def test_sigint_cleanup_baseline_parity_startup_and_sibling_isolation(self):
         baseline_cli = self._baseline_cli()
@@ -783,38 +305,6 @@ class RustCliTests(unittest.TestCase):
         self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
         for work in active:
             self.assertEqual(self._machine_processes_for(work), [])
-
-    def test_submodule_checkout_rejected(self):
-        sub = self.root / "sub"
-        make_fixture_repo(sub)
-        repo = self.root / "parent"
-        make_fixture_repo(repo)
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                repo,
-                "-c",
-                "protocol.file.allow=always",
-                "submodule",
-                "-q",
-                "add",
-                str(sub),
-                "child",
-            ],
-            check=True,
-        )
-        subprocess.run(
-            ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "sub"],
-            check=True,
-        )
-        r = subprocess.run(
-            [str(RUST_CLI), "run", "--repo", str(repo), "--patch", str(self.root / "sub.patch"), "--", "true"],
-            capture_output=True,
-            timeout=30,
-        )
-        self.assertEqual(r.returncode, 1)
-        self.assertIn(b"submodule checkouts are unsupported", r.stderr)
 
     def test_parity_against_master_python_baseline(self):
         baseline_cli = self._baseline_cli()
@@ -1072,31 +562,16 @@ class RustCliTests(unittest.TestCase):
         self.assertFalse(set(Path("/tmp").glob("agent-vm-*")) - before_guests)
 
     def test_timeout_python_int_spelling_parity(self):
+        # tests/vm/cli.rs checks the compiled CLI against the same cases.
         baseline_cli = self._baseline_cli()
-        no_py_env, _marker = make_no_python_env(self.root)
         repo = self.root / "timeout-repo"
         make_fixture_repo(repo)
         before_guests = set(Path("/tmp").glob("agent-vm-*"))
 
-        def invoke(cli, argv, *, cwd, no_python=False):
-            cmd = [
-                *(["/usr/bin/sandbox-exec", "-p", SEATBELT_DENY_PYTHON] if no_python else []),
-                str(cli),
-                *argv,
-            ]
-            return subprocess.run(
-                cmd,
-                cwd=cwd,
-                env=no_py_env if no_python else None,
-                capture_output=True,
-                timeout=60,
-            )
+        def invoke(cli, argv, *, cwd):
+            return subprocess.run([str(cli), *argv], cwd=cwd, capture_output=True, timeout=60)
 
-        targets = [
-            ("baseline", baseline_cli, False),
-            ("rust", RUST_CLI, True),
-            ("wrapper", SCRIPT_CLI, False),
-        ]
+        targets = [("baseline", baseline_cli), ("wrapper", SCRIPT_CLI)]
 
         # Distinguish argparse invalid-int (exit 2) from valid-int out-of-range (exit 1).
         error_cases = [
@@ -1121,10 +596,10 @@ class RustCliTests(unittest.TestCase):
         ]
 
         for case_name, argv, expected_rc in error_cases:
-            for label, cli, no_py in targets:
+            for label, cli in targets:
                 cwd = self.root / f"to-err-{case_name}-{label}"
                 cwd.mkdir()
-                res = invoke(cli, argv, cwd=cwd, no_python=no_py)
+                res = invoke(cli, argv, cwd=cwd)
                 self.assertEqual(
                     res.returncode,
                     expected_rc,
@@ -1140,7 +615,7 @@ class RustCliTests(unittest.TestCase):
             ("attached-fullwidth", ["--timeout=３０"]),
         ]
         for case_name, timeout_args in valid_cases:
-            for label, cli, no_py in targets:
+            for label, cli in targets:
                 cwd = self.root / f"to-ok-{case_name}-{label}"
                 cwd.mkdir()
                 res = invoke(
@@ -1158,7 +633,6 @@ class RustCliTests(unittest.TestCase):
                         "true",
                     ],
                     cwd=cwd,
-                    no_python=no_py,
                 )
                 self.assertEqual(res.returncode, 0, f"{case_name} ({label}): {res.stderr!r}")
                 self.assertEqual(json.loads(res.stdout)["bytes"], 0)

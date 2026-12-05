@@ -9,3 +9,5 @@ mod lifecycle;
 mod jobs;
 #[path = "vm/smoke.rs"]
 mod smoke;
+#[path = "vm/cli.rs"]
+mod cli;
