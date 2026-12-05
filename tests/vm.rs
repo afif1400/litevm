@@ -3,3 +3,5 @@
 mod support;
 #[path = "vm/recovery.rs"]
 mod recovery;
+#[path = "vm/lifecycle.rs"]
+mod lifecycle;
