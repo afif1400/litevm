@@ -1,5 +1,6 @@
 //! A benign stand-in for target/release/sandbox that answers the framed RPC with forged
-//! patches, so the CLI's host-side verification can be exercised end to end.
+//! patches, so the CLI's host-side verification can be exercised end to end. Installed as
+//! krun-bridge it is a bridge that stalls the startup handshake.
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
@@ -25,6 +26,14 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args[0].ends_with("/krun-bridge") {
+        // Installed under the bridge's name: connect, never send the greeting, and hold
+        // the socket until killed.
+        let _held = UnixStream::connect(&args[1]).unwrap();
+        eprintln!("{}", std::process::id());
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        return;
+    }
     match args[1].as_str() {
         "machine-branch" => std::fs::create_dir_all(&args[3]).unwrap(),
         "machine-start" => serve(&args[3], &std::env::var("MOCK_MODE").unwrap()),

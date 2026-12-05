@@ -17,13 +17,6 @@ fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-fn mock_sandbox() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let mock = exe.parent().unwrap().parent().unwrap().join("examples/mock-sandbox");
-    assert!(mock.is_file(), "missing {}; run `cargo test --locked`, which builds examples", mock.display());
-    mock
-}
-
 fn machine_processes_for(work: &Path) -> Vec<String> {
     let ps = run(Command::new("/bin/ps").args(["-axo", "pid,pgid,command"]), secs(30));
     assert!(ps.status.success(), "ps failed: {}", text(&ps.stderr));
@@ -284,6 +277,7 @@ fn test_sigterm_cleans_up_temp_workspace_and_exits_143() {
     let deadline = Instant::now() + secs(15);
     let mut seen = Vec::new();
     while !text(&seen).contains("started") {
+        assert!(Instant::now() < deadline, "guest did not start in time");
         assert!(readable(&stderr, deadline.saturating_duration_since(Instant::now())), "guest did not start in time");
         let mut chunk = [0; 1024];
         let n = stderr.read(&mut chunk).unwrap();

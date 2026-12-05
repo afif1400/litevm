@@ -35,6 +35,14 @@ pub fn seed() -> PathBuf {
     seed
 }
 
+/// The fake helper from tests/fakes, which only a plain `cargo test` builds.
+pub fn mock_sandbox() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let mock = exe.parent().unwrap().parent().unwrap().join("examples/mock-sandbox");
+    assert!(mock.is_file(), "missing {}; run `cargo test --locked`, which builds examples", mock.display());
+    mock
+}
+
 /// Serialises every test that boots a VM, sends signals or inspects /tmp, as unittest did.
 pub fn vm_lock() -> MutexGuard<'static, ()> {
     static VM: Mutex<()> = Mutex::new(());
