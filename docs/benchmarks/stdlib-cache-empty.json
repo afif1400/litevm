@@ -1,0 +1,350 @@
+{
+  "image_id": "sha256:785f483558d864dd3c9031d46d6a3b61fcd299449b17007bf00b3129a25d0e9b",
+  "commit": "1e2c053f442c0ac99df1f5b56bae3feab98caa4f",
+  "tree": "5ea937e875e5a16702165647626b0ffcf6be157b",
+  "snapshot_sha256": "d61051353a19f2da8a588ceb56359979c7a71af0b4919a1fd211047ec93ef0c7",
+  "archive_sha256": "f2fa8763b0bbe6aa8e445459d735dde56a28d0bc194790e7945072e87e8c2a1e",
+  "cpus": 1,
+  "memory_mib": 1024,
+  "workspace_gib": 4,
+  "uid_gid": 12345,
+  "host_mount_grants": [],
+  "smolvm": "smolvm 1.37.7",
+  "macos": "27.2",
+  "hardware": "Mac16,8",
+  "setup": {
+    "Prototype": {
+      "total_s": 4.18952037499912,
+      "export_s": 0,
+      "tools": "33cac83bf2d97c8c9af41e95304a541b8186f870e061d89538e7fa3513894a71  /opt/go/bin/go\n068c11a6747b848c3ed35599f714250864d2bd94b4165d27770ce5c36e83894f  /usr/bin/git\nc883d9c27228339580994a1d0ea960645368c7d1b960a712bd0c655860c2d0d7  /bin/sh\n87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  /etc/os-release\n",
+      "virtiofs_mounts": [],
+      "std_cache": null
+    },
+    "SmolVM": {
+      "total_s": 16.975821791998897,
+      "export_s": 8.279090209001879,
+      "tools": "33cac83bf2d97c8c9af41e95304a541b8186f870e061d89538e7fa3513894a71  /opt/go/bin/go\n068c11a6747b848c3ed35599f714250864d2bd94b4165d27770ce5c36e83894f  /usr/bin/git\nc883d9c27228339580994a1d0ea960645368c7d1b960a712bd0c655860c2d0d7  /bin/sh\n87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  /etc/os-release\n",
+      "virtiofs_mounts": [],
+      "std_cache": null
+    }
+  },
+  "samples": [
+    {
+      "runtime": "Prototype",
+      "round": 1,
+      "ms": {
+        "branch": 30.662124998343643,
+        "boot_and_policy_checks": 266.6290829984064,
+        "cold_build": 3958.983167001861,
+        "cold_test": 3747.627000000648,
+        "warm_build": 111.30012500143494,
+        "warm_test": 226.33358399980352,
+        "stop": 113.99800000435789,
+        "return_and_check_patch": 55.24041700118687,
+        "total": 8568.365582999832
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vdb           4046560  8092   3812372       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 1
+    },
+    {
+      "runtime": "SmolVM",
+      "round": 1,
+      "ms": {
+        "branch": 78.44829200257664,
+        "boot_and_policy_checks": 1152.3614590005309,
+        "cold_build": 4328.84620799814,
+        "cold_test": 3988.8931250025053,
+        "warm_build": 147.1445829993172,
+        "warm_test": 254.66683299964643,
+        "stop": 395.251375000953,
+        "return_and_check_patch": 115.45774999831337,
+        "total": 10687.131458002114
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vda           4110048  8320   4085344       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 2
+    },
+    {
+      "runtime": "Prototype",
+      "round": 2,
+      "ms": {
+        "branch": 29.89016599894967,
+        "boot_and_policy_checks": 268.82970799852046,
+        "cold_build": 3994.4225840008585,
+        "cold_test": 3797.101083000598,
+        "warm_build": 105.52716700112796,
+        "warm_test": 226.12608299823478,
+        "stop": 118.76625000149943,
+        "return_and_check_patch": 57.18420800258173,
+        "total": 8654.770000001008
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vdb           4046560  8092   3812372       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 1
+    },
+    {
+      "runtime": "SmolVM",
+      "round": 2,
+      "ms": {
+        "branch": 78.7802089980687,
+        "boot_and_policy_checks": 1145.3743330021098,
+        "cold_build": 4374.291542000719,
+        "cold_test": 3954.283042003226,
+        "warm_build": 144.44558300237986,
+        "warm_test": 252.27520800035563,
+        "stop": 399.7357499974896,
+        "return_and_check_patch": 115.58891700042295,
+        "total": 10692.318917001103
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vda           4110048  8320   4085344       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 2
+    },
+    {
+      "runtime": "SmolVM",
+      "round": 3,
+      "ms": {
+        "branch": 78.63295800052583,
+        "boot_and_policy_checks": 1096.3254579983186,
+        "cold_build": 4325.258208999003,
+        "cold_test": 3999.747791000118,
+        "warm_build": 151.31775000190828,
+        "warm_test": 263.3188750005502,
+        "stop": 369.13820799964014,
+        "return_and_check_patch": 118.16504200032796,
+        "total": 10633.989458001452
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vda           4110048  8320   4085344       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 1
+    },
+    {
+      "runtime": "Prototype",
+      "round": 3,
+      "ms": {
+        "branch": 31.16891600075178,
+        "boot_and_policy_checks": 273.17733300151303,
+        "cold_build": 3970.707084001333,
+        "cold_test": 3793.6089590002666,
+        "warm_build": 104.07679199852282,
+        "warm_test": 225.43874999973923,
+        "stop": 114.07833299745107,
+        "return_and_check_patch": 55.47808299888857,
+        "total": 8624.625708001986
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vdb           4046560  8092   3812372       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 2
+    },
+    {
+      "runtime": "Prototype",
+      "round": 4,
+      "ms": {
+        "branch": 29.31762499792967,
+        "boot_and_policy_checks": 270.43850000336533,
+        "cold_build": 3996.264583998709,
+        "cold_test": 3792.2905830018863,
+        "warm_build": 104.65166599897202,
+        "warm_test": 222.86995900140028,
+        "stop": 115.70116700386279,
+        "return_and_check_patch": 57.98816599781276,
+        "total": 8645.72516699991
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vdb           4046560  8092   3812372       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 1
+    },
+    {
+      "runtime": "SmolVM",
+      "round": 4,
+      "ms": {
+        "branch": 78.6844159993052,
+        "boot_and_policy_checks": 1122.2922499982815,
+        "cold_build": 4365.190541000629,
+        "cold_test": 3949.37475000188,
+        "warm_build": 152.52820800014888,
+        "warm_test": 264.26237499981653,
+        "stop": 355.0330410034803,
+        "return_and_check_patch": 118.19495799863944,
+        "total": 10631.016999999702
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vda           4110048  8320   4085344       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 2
+    },
+    {
+      "runtime": "SmolVM",
+      "round": 5,
+      "ms": {
+        "branch": 79.08745899840142,
+        "boot_and_policy_checks": 1077.621459000511,
+        "cold_build": 4319.2346670002735,
+        "cold_test": 3923.658540999895,
+        "warm_build": 142.07462500053225,
+        "warm_test": 251.40558299972326,
+        "stop": 394.53004299866734,
+        "return_and_check_patch": 118.21687499832478,
+        "total": 10532.531166998524
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vda           4110048  8320   4085344       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 1
+    },
+    {
+      "runtime": "Prototype",
+      "round": 5,
+      "ms": {
+        "branch": 27.531375002581626,
+        "boot_and_policy_checks": 276.01312499973574,
+        "cold_build": 3953.9308339990384,
+        "cold_test": 3762.2786669999186,
+        "warm_build": 103.97766599999159,
+        "warm_test": 227.263042001141,
+        "stop": 112.05099999642698,
+        "return_and_check_patch": 55.70054200143204,
+        "total": 8575.360041002568
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vdb           4046560  8092   3812372       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 2
+    },
+    {
+      "runtime": "SmolVM",
+      "round": 6,
+      "ms": {
+        "branch": 78.52925000042887,
+        "boot_and_policy_checks": 1115.6067919982888,
+        "cold_build": 4332.526750000397,
+        "cold_test": 4273.245583000971,
+        "warm_build": 155.6820420009899,
+        "warm_test": 262.74704100069357,
+        "stop": 348.6035420028202,
+        "return_and_check_patch": 117.75049999778275,
+        "total": 10917.745915998239
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vda           4110048  8320   4085344       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 1
+    },
+    {
+      "runtime": "Prototype",
+      "round": 6,
+      "ms": {
+        "branch": 34.194416999525856,
+        "boot_and_policy_checks": 282.5711670011515,
+        "cold_build": 4036.407874998986,
+        "cold_test": 3786.670249999588,
+        "warm_build": 102.45470799782197,
+        "warm_test": 227.33279100066284,
+        "stop": 117.69529199955286,
+        "return_and_check_patch": 59.13683400285663,
+        "total": 8705.476041999646
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vdb           4046560  8092   3812372       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 2
+    }
+  ],
+  "build_sha256": {
+    "sandbox": "6f6ab1865206e8b6dcb4b254ac16586aeddbf9ff39727f657f7f78356d2134a5",
+    "guest_initrd": "7d73916265a4561340be0686308653f26a0a851a3f761d1f46d3e14f913a6213",
+    "kernel": "67bac9f416af4cdc9b151e4ba4962d6515e0ad7acc53816761cf964aa6af6ea0",
+    "bridge": "e2c1a5f06b74d94ef929aca50d9d2a8b9638d8874165990469533dec06b46404"
+  },
+  "disk_sha256": "a2ba81c674002006338543f7aff74ee5e1a4cb3d3fa54d05b69ae98fdcf3d2bd",
+  "warmup": [
+    {
+      "runtime": "Prototype",
+      "round": 0,
+      "ms": {
+        "branch": 23.345583002083004,
+        "boot_and_policy_checks": 272.0049170020502,
+        "cold_build": 3972.6656250022643,
+        "cold_test": 3801.917291999416,
+        "warm_build": 105.16183299841941,
+        "warm_test": 225.84312500111992,
+        "stop": 116.56220799704897,
+        "return_and_check_patch": 57.9634999994596,
+        "total": 8631.139125001937
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vdb           4046560  8092   3812372       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 1
+    },
+    {
+      "runtime": "SmolVM",
+      "round": 0,
+      "ms": {
+        "branch": 10237.612541997805,
+        "boot_and_policy_checks": 1229.392834000464,
+        "cold_build": 4327.0902080003,
+        "cold_test": 3958.1924170015554,
+        "warm_build": 149.9532919988269,
+        "warm_test": 259.99112499994226,
+        "stop": 395.8840830018744,
+        "return_and_check_patch": 116.20658399988315,
+        "total": 20900.623624998843
+      },
+      "binaries": [
+        "2ac72991c66066387b28c1c06a81dfc00dc3e39da43898ef3c8be42dee13a053",
+        "51712c5bd0fa0fed28ba44f2d0c339f0b2376156b25e327ac911f406ffe0204b"
+      ],
+      "workspace_df": "Filesystem     1024-blocks  Used Available Capacity Mounted on\n/dev/vda           4110048  8320   4085344       1% /workspace",
+      "patch_sha256": "00affe6383b0d09d5a382b58e449b7fd1d1af511a616ccd0ca24a9b362f0bb0f",
+      "order": 2
+    }
+  ]
+}

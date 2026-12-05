@@ -1,0 +1,23 @@
+#!/bin/bash
+# Bootstrap a development checkout from pinned local artifacts on Apple Silicon.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+assets=${1:-"$HOME/Library/Application Support/agent-workspace/dev-assets-v1"}
+assets=$(cd "$assets" && pwd -P)
+test "$(uname -s)-$(uname -m)" = Darwin-arm64
+(cd "$assets" && shasum -a 256 -c "$root/assets/SHA256SUMS")
+mkdir -p out/lib out/image
+for name in libkrun.dylib libkrunfw.dylib libkrunfw.5.dylib libvirglrenderer.1.dylib libMoltenVK.dylib libepoxy.0.dylib; do
+    cp -p "$assets/lib/$name" "out/lib/$name"
+done
+cp -p "$assets/vmlinux-arm64" out/vmlinux-arm64
+ln -sfn "$assets/rootfs.ext4" out/image/rootfs.ext4
+awk '$2=="rootfs.ext4" {print $1}' assets/SHA256SUMS > out/image/rootfs.ext4.sha256
+bash scripts/build.sh
+rustc --edition=2021 -O libkrun/bridge.rs -L "native=$root/out/lib" \
+    -C 'link-arg=-Wl,-rpath,@executable_path/../../out/lib' -o target/release/krun-bridge
+codesign --force -s - --entitlements libkrun/hv.plist target/release/krun-bridge
+if [[ ! -e out/litevm-seed ]]; then
+    target/release/litevm prepare --images out/image
+fi

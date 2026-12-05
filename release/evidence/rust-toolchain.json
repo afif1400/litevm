@@ -1,0 +1,26 @@
+{
+  "manifest": "https://static.rust-lang.org/dist/channel-rust-1.93.0.toml",
+  "sha256": "beb6ba4e41c84e9c11c80e6804a007497d0c8ba0810cd403fabc8f4a9c45b1f8",
+  "components": {
+    "rustc-aarch64-apple-darwin": {
+      "url": "https://static.rust-lang.org/dist/2026-01-22/rustc-1.93.0-aarch64-apple-darwin.tar.xz",
+      "sha256": "092be03c02b44c405dab1232541c84f32b2d9e8295747568c3d531dd137221dc"
+    },
+    "cargo-aarch64-apple-darwin": {
+      "url": "https://static.rust-lang.org/dist/2026-01-22/cargo-1.93.0-aarch64-apple-darwin.tar.xz",
+      "sha256": "6443909350322ad07f09bb5edfd9ff29268e6fe88c7d78bfba7a5e254248dc25"
+    },
+    "rust-docs-aarch64-apple-darwin": {
+      "url": "https://static.rust-lang.org/dist/2026-01-22/rust-docs-1.93.0-aarch64-apple-darwin.tar.xz",
+      "sha256": "901a3aacca03e568a1580b044c1eb64892265531270c1a9a76201a217afba908"
+    },
+    "rust-std-aarch64-apple-darwin": {
+      "url": "https://static.rust-lang.org/dist/2026-01-22/rust-std-1.93.0-aarch64-apple-darwin.tar.xz",
+      "sha256": "8603c63715349636ed85b4fe716c4e827a727918c840e54aff5b243cedadf19b"
+    },
+    "rust-std-aarch64-unknown-linux-musl": {
+      "url": "https://static.rust-lang.org/dist/2026-01-22/rust-std-1.93.0-aarch64-unknown-linux-musl.tar.xz",
+      "sha256": "bab885a87da586040064064bd1c314d707164d8dc0fefee39d59be7f15ce6f7d"
+    }
+  }
+}

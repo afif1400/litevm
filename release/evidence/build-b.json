@@ -1,0 +1,81 @@
+{
+  "source": "d4fde0e943396200c9016bd74b8796e0a6ec9818",
+  "inputs_sha256": "a5e1d3f0f7bca0507857cd325a6d89ebe5ce4570a603002d5e54cfc33e6fac75",
+  "acquisition_seconds": 3.46,
+  "build_seconds": 56.8,
+  "rustc": "rustc 1.93.0 (254b59607 2026-01-19)\nbinary: rustc\ncommit-hash: 254b59607d4417e9dffbc307138ae5c86280fe4c\ncommit-date: 2026-01-19\nhost: aarch64-apple-darwin\nrelease: 1.93.0\nLLVM version: 21.1.8",
+  "sdk": "27.2",
+  "macos": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2\nBuildVersion:\t\t26B5101f",
+  "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "python": "3.14.3 (main, Feb  3 2026, 15:32:20) [Clang 17.0.0 (clang-1700.6.3.2)]",
+  "docker": "29.7.2",
+  "dependencies": {
+    "litevm": [
+      "/usr/lib/libiconv.2.dylib",
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "sandbox": [
+      "/usr/lib/libiconv.2.dylib",
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "krun-bridge": [
+      "@rpath/libkrun.dylib",
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "mke2fs": [
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "libMoltenVK.dylib": [
+      "/System/Library/Frameworks/IOSurface.framework/Versions/A/IOSurface",
+      "/usr/lib/libc++.1.dylib",
+      "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+      "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+      "/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit",
+      "/System/Library/Frameworks/Metal.framework/Versions/A/Metal",
+      "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+      "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
+      "/usr/lib/libSystem.B.dylib",
+      "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+      "/usr/lib/libobjc.A.dylib"
+    ],
+    "libepoxy.0.dylib": [
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "libkrun.dylib": [
+      "@loader_path/libepoxy.0.dylib",
+      "@loader_path/libvirglrenderer.1.dylib",
+      "/System/Library/Frameworks/Hypervisor.framework/Versions/A/Hypervisor",
+      "/usr/lib/libiconv.2.dylib",
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "libkrunfw.5.dylib": [
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "libkrunfw.dylib": [
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "libvirglrenderer.1.dylib": [
+      "@loader_path/libMoltenVK.dylib",
+      "/usr/lib/libSystem.B.dylib",
+      "@loader_path/libepoxy.0.dylib"
+    ]
+  },
+  "artifacts": {
+    "target/release/litevm": "ded09437092022d63aa1ec047915192dd349eaed6a87442fd7add8e795e5f0d0",
+    "target/release/sandbox": "df018537284dde0dcaecaf621066badcd7fba9d21360cdeaa2a014f47a5f1c24",
+    "target/release/krun-bridge": "a0ab309b1251f2e269ac99a17a6a27bd629a60d89d01450afff8246242c1ce8f",
+    "target/release/mke2fs": "a92d084235683e669e528094e610fcd38d7c8d673d1fd824ede9322bc0840005",
+    "out/lib/libkrun.dylib": "31b42916a06870f6dd2d4e441007ba6901221005b8b8ded300462b0bb2b23a3b",
+    "out/lib/libepoxy.0.dylib": "782856d19067318eb08bd361bbf29de0c99dffcf2750cceb057aeae05e4b4458",
+    "out/lib/libMoltenVK.dylib": "945c9d86e886edc19a9cc3975336f4c67279d3ca884bf55638b041d8921fd16f",
+    "out/lib/libkrunfw.dylib": "faccf9c33c945c5973e07db0fd27f8c568c4508b56f29966bbfad0719d0c74b0",
+    "out/lib/libkrunfw.5.dylib": "faccf9c33c945c5973e07db0fd27f8c568c4508b56f29966bbfad0719d0c74b0",
+    "out/lib/libvirglrenderer.1.dylib": "4b390c5a9ab522f4a76cfc0ae89ddbe123b25adb105747f98ff0af13491a16e8",
+    "out/vmlinux-arm64": "67bac9f416af4cdc9b151e4ba4962d6515e0ad7acc53816761cf964aa6af6ea0",
+    "out/initrd.gz": "906ad782ee345e6dd43e580c99ca63421201f70175ad9d609555e19184b371e7",
+    "out/initrd.cpio": "f2de061b4b5b3f4ec03be5a1cca0f31b93a6b2201be166589e0f869f8304986f",
+    "out/image/rootfs.ext4": "a103ac91f1a17b58cbf14cedc9fdf42275865ae2b70f55714b7a31239a8f064a",
+    "out/image/debian-packages.tsv": "027b4b2a275be6e344688920357e82026ef020d0355c53195470d4ccc3056732",
+    "target/aarch64-unknown-linux-musl/release/guest": "9c217dcbdddc7cc07875d57ba55cf5ce1b6055a1e4d9aeeadb7d1326f18876df"
+  }
+}

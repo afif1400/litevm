@@ -1,0 +1,7 @@
+diff --git a/result.txt b/result.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8871c5132e62a637e2afada08acd41146662bed
+--- /dev/null
++++ b/result.txt
+@@ -0,0 +1 @@
++verified

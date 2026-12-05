@@ -1,0 +1,85 @@
+{
+  "format": 1,
+  "archives": {
+    "kata": {
+      "url": "https://github.com/kata-containers/kata-containers/releases/download/3.17.0/kata-static-3.17.0-arm64.tar.xz",
+      "sha256": "647c7612e6edf789d5e14698c48c99d8bac15ad139ffaa1c8bb7d229f748d181",
+      "members": {
+        "vmlinux-arm64": "./opt/kata/share/kata-containers/vmlinux-6.12.28-153"
+      },
+      "recipe": "https://github.com/kata-containers/kata-containers/tree/a897bce29f3c79917a1508c958ebf0f57ea8dc2d/tools/packaging/kernel"
+    },
+    "smolvm": {
+      "url": "https://github.com/smol-machines/smolvm/releases/download/v1.37.7/smolvm-1.37.7-darwin-arm64.tar.gz",
+      "sha256": "441c466b07543f605ea4aa70e2090d8a5a0de56e89a37ad9714952d1e25fe50c",
+      "members": {
+        "lib/libMoltenVK.dylib": "smolvm-1.37.7-darwin-arm64/lib/libMoltenVK.dylib",
+        "lib/libepoxy.0.dylib": "smolvm-1.37.7-darwin-arm64/lib/libepoxy.0.dylib",
+        "lib/libkrun.dylib": "smolvm-1.37.7-darwin-arm64/lib/libkrun.dylib",
+        "lib/libkrunfw.5.dylib": "smolvm-1.37.7-darwin-arm64/lib/libkrunfw.5.dylib",
+        "lib/libkrunfw.dylib": "smolvm-1.37.7-darwin-arm64/lib/libkrunfw.dylib",
+        "lib/libvirglrenderer.1.dylib": "smolvm-1.37.7-darwin-arm64/lib/libvirglrenderer.1.dylib"
+      },
+      "recipe": "https://github.com/smol-machines/smolvm/tree/562ddf44f5f7d70f21d84a1acc358450f05746c6"
+    },
+    "busybox": {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/busybox-1.37.0-r20.apk",
+      "sha256": "9d25af67564c92a4a4c603462efdbcd23019e90b8785f1ebcad640cbb1551c93",
+      "members": {
+        "bin/busybox": "bin/busybox"
+      },
+      "recipe": "https://github.com/alpinelinux/aports/tree/2e97d754a30d558f15524b8e422303c8a96832df/main/busybox"
+    },
+    "musl": {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/musl-1.2.5-r13.apk",
+      "sha256": "d616c430bcbe0bf452b7f6ea2669f2cad14e85644a7599f4f495115d021742ef",
+      "members": {
+        "lib/ld-musl-aarch64.so.1": "lib/ld-musl-aarch64.so.1"
+      },
+      "recipe": "https://github.com/alpinelinux/aports/tree/ddaf59b84bc6983a37d6e24d2210c2c4791642bb/main/musl"
+    }
+  },
+  "initrd": {
+    "image": "redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+    "arm64_manifest": "sha256:52d1ea8a654b10f06af3ecda4e9dbcd035c7868b5c49ee7975de917f81de13db"
+  },
+  "cargo_lock_sha256": "774e87c04fdb15c4d32e5088bce37e396a51f0f16a1a15478a17e6ef40cbab5c",
+  "files": {
+    "vmlinux-arm64": "67bac9f416af4cdc9b151e4ba4962d6515e0ad7acc53816761cf964aa6af6ea0",
+    "lib/libMoltenVK.dylib": "945c9d86e886edc19a9cc3975336f4c67279d3ca884bf55638b041d8921fd16f",
+    "lib/libepoxy.0.dylib": "782856d19067318eb08bd361bbf29de0c99dffcf2750cceb057aeae05e4b4458",
+    "lib/libkrun.dylib": "31b42916a06870f6dd2d4e441007ba6901221005b8b8ded300462b0bb2b23a3b",
+    "lib/libkrunfw.5.dylib": "faccf9c33c945c5973e07db0fd27f8c568c4508b56f29966bbfad0719d0c74b0",
+    "lib/libkrunfw.dylib": "faccf9c33c945c5973e07db0fd27f8c568c4508b56f29966bbfad0719d0c74b0",
+    "lib/libvirglrenderer.1.dylib": "4b390c5a9ab522f4a76cfc0ae89ddbe123b25adb105747f98ff0af13491a16e8",
+    "bin/busybox": "da988cc7d4ab9d83f1798f6e92cf4aa0ba5b0b8fd2bae5f1c7bd3f882a569c81",
+    "lib/ld-musl-aarch64.so.1": "42fb025bc758b76e60e7b3b0fcdcfab93b6ba1694b363244c2e8e6f51847e28c"
+  },
+  "builder_sources": {
+    "e2fsprogs-1.47.3.tar.gz": {
+      "url": "https://cdn.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.3/e2fsprogs-1.47.3.tar.gz",
+      "sha256": "7d4612f4e4f7ca6c2f669679028bcb02763e3b6280c9c19b2cf168eaf65e88af"
+    },
+    "libarchive-3.8.2.tar.xz": {
+      "url": "https://github.com/libarchive/libarchive/releases/download/v3.8.2/libarchive-3.8.2.tar.xz",
+      "sha256": "db0dee91561cbd957689036a3a71281efefd131d35d1d98ebbc32720e4da58e2"
+    }
+  },
+  "guest_image": "golang@sha256:4f1d79ab1bbfdacb2d668c31fa8a94e294af472a7f45c7b864c9ff44d07f3440",
+  "rustc_commit": "254b59607d4417e9dffbc307138ae5c86280fe4c",
+  "notices": {
+    "BusyBox-LICENSE": "bbfc9843646d483c334664f651c208b9839626891d8f17604db2146962f43548",
+    "Linux-GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+    "MoltenVK-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "SmolVM.md": "076b328cf580ac5c89cc98850e0a620be3b7c8e6869ca6856f8d292072ea5f5f",
+    "libarchive-COPYING": "30e556b3959e3985d66efefec5eaac51d4995053caa1d3cffe6eb916f146f229",
+    "libepoxy-COPYING": "8d5144666f9c4df9bbd69b8900086d5979259152a1060421cdcc0fb9061a1c12",
+    "libkrun-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "libkrunfw-LGPL-2.1": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+    "musl-COPYRIGHT": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
+    "virglrenderer-COPYING": "3b32caf16e2402c2aff2b716858713f3e1feded85c25e71bf829816ee5009402"
+  },
+  "rootfs_sha256": "a103ac91f1a17b58cbf14cedc9fdf42275865ae2b70f55714b7a31239a8f064a",
+  "sdk_version": "27.2",
+  "xcode_build": "27B52"
+}

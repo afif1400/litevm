@@ -1,0 +1,123 @@
+{
+  "base": "d41989aaea8d356bfd872eb79f1e9836cab99589",
+  "input_bytes": 9,
+  "command": "set -eu\ntest \"$(id -u)\" = 12345\ntest -z \"$(git remote)\"\ntest \"$(awk -F: 'NR>2 {gsub(/ /,\"\",$1); print $1}' /proc/net/dev)\" = lo\ngit --version >&2\npython3 --version >&2\ngo version >&2\necho verified > result.txt",
+  "samples": [
+    {
+      "label": "baseline",
+      "run": 0,
+      "seconds": 0.435,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.43.0\nPython 3.12.3\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "candidate",
+      "run": 0,
+      "seconds": 0.386,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.39.5\nPython 3.11.2\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "baseline",
+      "run": 1,
+      "seconds": 0.388,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.43.0\nPython 3.12.3\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "candidate",
+      "run": 1,
+      "seconds": 0.408,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.39.5\nPython 3.11.2\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "baseline",
+      "run": 2,
+      "seconds": 0.396,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.43.0\nPython 3.12.3\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "candidate",
+      "run": 2,
+      "seconds": 0.41,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.39.5\nPython 3.11.2\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "baseline",
+      "run": 3,
+      "seconds": 0.403,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.43.0\nPython 3.12.3\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "candidate",
+      "run": 3,
+      "seconds": 0.42,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.39.5\nPython 3.11.2\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "baseline",
+      "run": 4,
+      "seconds": 0.397,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.43.0\nPython 3.12.3\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "candidate",
+      "run": 4,
+      "seconds": 0.405,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.39.5\nPython 3.11.2\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "baseline",
+      "run": 5,
+      "seconds": 0.403,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.43.0\nPython 3.12.3\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "candidate",
+      "run": 5,
+      "seconds": 0.408,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.39.5\nPython 3.11.2\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "baseline",
+      "run": 6,
+      "seconds": 0.393,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.43.0\nPython 3.12.3\ngo version go1.23.5 linux/arm64"
+    },
+    {
+      "label": "candidate",
+      "run": 6,
+      "seconds": 0.42,
+      "tree": "b6fd84a8d0a42b8c66b0c2f086b8465d30b1fc2e",
+      "patch_sha256": "9a38f984ecae19a1fd63722bd3967d3016a28be67dfef5a452b4f0ab2eb3147f",
+      "tools": "git version 2.39.5\nPython 3.11.2\ngo version go1.23.5 linux/arm64"
+    }
+  ],
+  "medians": {
+    "baseline": 0.3965,
+    "candidate": 0.409
+  }
+}
