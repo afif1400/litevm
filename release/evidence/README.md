@@ -28,9 +28,8 @@ cat > "$TMPDIR/litevm-deny.sb" <<'PROFILE'
 (deny file-read* (subpath "/absolute/path/to/dev-assets-v1"))
 PROFILE
 sandbox-exec -f "$TMPDIR/litevm-deny.sb" ls /absolute/path/to/dev-assets-v1
-sandbox-exec -f "$TMPDIR/litevm-deny.sb" python3 scripts/release_inputs.py build --cache "$CACHE"
+sandbox-exec -f "$TMPDIR/litevm-deny.sb" cargo release-inputs build --cache "$CACHE"
 python3 scripts/litevm_smoke.py
-python3 -m unittest discover -s tests -p test_release_inputs.py
 cargo test --locked
 ```
 
