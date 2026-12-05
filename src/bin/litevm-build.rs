@@ -274,6 +274,11 @@ fn dispatch(args: Args) -> Result<ExitCode> {
     if args.action == "initrd" {
         initrd::write(&m, args.inputs.as_deref())?;
         initrd::compress(Command::new("gzip").args(["-n", "-9", "-c"]))?;
+        // The Python build left the gzip OS byte at 255. Keeping it leaves the file
+        // byte-identical, so seeds prepared before the port still pass their boot checksum.
+        let mut gz = fs::read("out/initrd.gz").at("out/initrd.gz")?;
+        gz[9] = 0xff;
+        fs::write("out/initrd.gz", gz).at("out/initrd.gz")?;
         return Ok(ExitCode::SUCCESS);
     }
     validate(&m)?;
