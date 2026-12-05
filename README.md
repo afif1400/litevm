@@ -95,7 +95,7 @@ Defaults: 1 vCPU, 1 GiB of RAM and a 4 GiB workspace per VM. On one Apple Silico
 - The guest image is fixed. Tools beyond Git, Python 3 and Go have to be prepared offline.
 - There is no network access and no way to grant it yet.
 - Repositories must use SHA-1 object names. Submodules are not supported, and Git LFS pointers stay pointers.
-- Named workspaces, the installer and the build need Python 3 on the host. `run` does not.
+- The installer and the build need Python 3 on the host. Every `litevm` command runs without it.
 
 ## Platform Support
 
