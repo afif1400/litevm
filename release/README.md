@@ -4,14 +4,14 @@ Use a clean Git checkout on an Apple Silicon Mac with APFS. The recipe downloads
 
 ## Builder
 
-The two recorded builds used macOS 27.2 (26B5101f), Xcode 27.2 (27B52), SDK 27.2, Docker Desktop with a Linux arm64 engine, Python 3.14.3 and rustc 1.93.0. Install Xcode from Apple and select it using the normal Xcode developer tools configuration. Provide Docker, curl, Git, make and rustup on PATH, and Python 3 for the smoke test. The Linux image supplies the gzip that compresses the initramfs. The host uses the Rust distribution for the Darwin host and musl guest. The official Rust channel manifest and the component archive hashes are recorded in [rust-toolchain.json](evidence/rust-toolchain.json).
+The two recorded builds used macOS 27.2 (26B5101f), Xcode 27.2 (27B52), SDK 27.2, Docker Desktop with a Linux arm64 engine, Python 3.14.3 and rustc 1.93.0. Install Xcode from Apple and select it using the normal Xcode developer tools configuration. Provide Docker, curl, Git, make and rustup on PATH. The Linux image supplies the gzip that compresses the initramfs. The host uses the Rust distribution for the Darwin host and musl guest. The official Rust channel manifest and the component archive hashes are recorded in [rust-toolchain.json](evidence/rust-toolchain.json).
 
 ```sh
 rustup toolchain install 1.93.0 --profile minimal --component rust-docs --target aarch64-unknown-linux-musl
 export RUSTUP_TOOLCHAIN=1.93.0
 cargo release-inputs validate
 cargo release-inputs build --cache "$HOME/Library/Caches/litevm-r1"
-python3 scripts/litevm_smoke.py
+cargo test --locked --test vm smoke
 ```
 
 Start with several GiB of free space on both the Mac and the Docker disk. Each filesystem image has a logical size of 1152 MiB. The seed adds a sparse 4 GiB workspace. The build needs enough memory in Docker to mount a 650 MiB temporary build directory. Keep the checkout at its build path while using the seed. A fresh checkout can reuse the checked downloads and Docker layers. Each build fetches locked Rust packages into an empty temporary Cargo home. The host SDK, rustup installation and Docker engine are trusted builder prerequisites.

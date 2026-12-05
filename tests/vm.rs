@@ -7,3 +7,5 @@ mod recovery;
 mod lifecycle;
 #[path = "vm/jobs.rs"]
 mod jobs;
+#[path = "vm/smoke.rs"]
+mod smoke;
