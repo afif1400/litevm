@@ -4,13 +4,13 @@ Use a clean Git checkout on an Apple Silicon Mac with APFS. The recipe downloads
 
 ## Builder
 
-The two recorded builds used macOS 27.2 (26B5101f), Xcode 27.2 (27B52), SDK 27.2, Docker Desktop with a Linux arm64 engine, Python 3.14.3 and rustc 1.93.0. Install Xcode from Apple and select it using the normal Xcode developer tools configuration. Provide Python 3, Docker, curl, Git, make and rustup on PATH. The Linux image supplies the Python/zlib that produce the compressed initramfs. The host uses the Rust distribution for the Darwin host and musl guest. The official Rust channel manifest and the component archive hashes are recorded in [rust-toolchain.json](evidence/rust-toolchain.json).
+The two recorded builds used macOS 27.2 (26B5101f), Xcode 27.2 (27B52), SDK 27.2, Docker Desktop with a Linux arm64 engine, Python 3.14.3 and rustc 1.93.0. Install Xcode from Apple and select it using the normal Xcode developer tools configuration. Provide Docker, curl, Git, make and rustup on PATH, and Python 3 for the smoke test. The Linux image supplies the gzip that compresses the initramfs. The host uses the Rust distribution for the Darwin host and musl guest. The official Rust channel manifest and the component archive hashes are recorded in [rust-toolchain.json](evidence/rust-toolchain.json).
 
 ```sh
 rustup toolchain install 1.93.0 --profile minimal --component rust-docs --target aarch64-unknown-linux-musl
 export RUSTUP_TOOLCHAIN=1.93.0
-python3 scripts/release_inputs.py validate
-python3 scripts/release_inputs.py build --cache "$HOME/Library/Caches/litevm-r1"
+cargo release-inputs validate
+cargo release-inputs build --cache "$HOME/Library/Caches/litevm-r1"
 python3 scripts/litevm_smoke.py
 ```
 
@@ -18,7 +18,7 @@ Start with several GiB of free space on both the Mac and the Docker disk. Each f
 
 `out/build-manifest.json` contains the revision, input manifest digest, tool versions, acquisition/build times, output digests and the dependencies reported by `otool -L`. The immutable outputs can be compared between builders. The seed records local paths and file identities. Its writable disk has its own filesystem UUID. Rebuild the seed locally with `target/release/litevm prepare --images out/image --seed NEW_PATH`.
 
-Run `python3 scripts/release_inputs.py verify --cache DIRECTORY` for an offline check of the six downloaded archives and their selected members. The build also checks the final root filesystem digest before creating the seed. It refuses an existing target or output directory. An interrupted build can be retried in a fresh checkout with the same cache. A corrupted cached file names the bad pin and stays available for inspection. Remove that one cached file to fetch a replacement.
+Run `cargo release-inputs verify --cache DIRECTORY` for an offline check of the six downloaded archives and their selected members. The build also checks the final root filesystem digest before creating the seed. It refuses an existing target or output directory. An interrupted build can be retried in a fresh checkout with the same cache. A corrupted cached file names the bad pin and stays available for inspection. Remove that one cached file to fetch a replacement.
 
 ## Input origins
 
@@ -34,7 +34,7 @@ The release lock is [inputs.json](inputs.json). Its archive URLs and SHA-256 val
 | Debian packages | The image retains dpkg metadata and upstream Debian copyrights in /usr/share/doc. The 205 installed packages include the compiler and C runtime used during guest filesystem assembly. The inventory lists binary package, version, source package and source version. Resolve a source package and version via Debian Snapshot. Go carries its own LICENSE under /usr/local/go. [Package inventory](evidence/debian-packages.tsv) · [Debian Snapshot](https://snapshot.debian.org/) |
 | Filesystem recipe | The build compiles libarchive 3.8.2 and e2fsprogs 1.47.3 from verified source archives inside the pinned Go image. A sorted GNU tar stream enters mke2fs directly. Directory ordering, timestamps, filesystem features, geometry, UUID and directory hash seed are fixed. Docker-generated hostname, hosts and resolv.conf are excluded. Guest mount points are created empty. Host mke2fs builds from the same e2fsprogs archive with the Apple SDK. [Recipe](rootfs.sh) |
 | Host helpers and guest agent | This revision’s Rust source, Cargo.lock and musl linker configuration build litevm, sandbox and guest. Standalone rustc builds krun-bridge. Apple codesign applies the repository hypervisor entitlement ad hoc. The bridge loads bundled libkrun, which references virglrenderer and epoxy. Virglrenderer references MoltenVK and epoxy. The firmware name and alias are included for runtime lookup. System frameworks and system dylibs come from macOS. The Swift Virtualization.framework bridge and pool belong to the pilot comparison setup. The local release targets libkrun. |
-| Host scripts | Git and the compiled helpers run the reference job. Python drives the build and the checkout’s named-workspace commands. The clean release build and reference job use the stock seed. |
+| Host scripts | Git and the compiled helpers run the reference job. The Rust `litevm-build` tool (`cargo release-inputs`) drives the build. It is built under `target-tools/`, so the build still starts without `target/`. The clean release build and reference job use the stock seed. |
 
 ## Notices and verification
 

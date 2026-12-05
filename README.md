@@ -11,13 +11,13 @@ Hand an agent one commit. It works offline in its own VM, and you get back a pat
 
 ## Install
 
-There is no binary release yet. Build it from source on an Apple Silicon Mac with Xcode, Docker, Python 3, Git and rustup:
+There is no binary release yet. Build it from source on an Apple Silicon Mac with Xcode, Docker, Git and rustup:
 
 ```sh
 git clone https://github.com/afif1400/litevm.git && cd litevm
 rustup toolchain install 1.93.0 --profile minimal --component rust-docs --target aarch64-unknown-linux-musl
 export RUSTUP_TOOLCHAIN=1.93.0
-python3 scripts/release_inputs.py build --cache "$HOME/Library/Caches/litevm-r1"
+cargo release-inputs build --cache "$HOME/Library/Caches/litevm-r1"
 export PATH="$PWD/target/release:$PATH"
 ```
 
@@ -95,7 +95,7 @@ Defaults: 1 vCPU, 1 GiB of RAM and a 4 GiB workspace per VM. On one Apple Silico
 - The guest image is fixed. Tools beyond Git, Python 3 and Go have to be prepared offline.
 - There is no network access and no way to grant it yet.
 - Repositories must use SHA-1 object names. Submodules are not supported, and Git LFS pointers stay pointers.
-- The installer and the build need Python 3 on the host. Every `litevm` command runs without it.
+- The installer needs Python 3 on the host. The source build and every `litevm` command run without it.
 
 ## Platform Support
 
