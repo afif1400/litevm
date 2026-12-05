@@ -1,3 +1,10 @@
+#[path = "litevm/jobs.rs"]
+mod jobs;
+#[path = "litevm/store.rs"]
+mod store;
+#[path = "litevm/workspace.rs"]
+mod workspace;
+
 use litevm::{
     args_blob, read_frame, read_number, write_frame, DEADLINE_PREFIX, MORE_OUTPUT, WORKSPACE_STOP,
 };
@@ -24,23 +31,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_JOB_TIMEOUT_SECS: i64 = 2_147_483;
 const UPLOAD_CHUNK_BYTES: usize = 48 * 1024;
-
-const DELEGATED_VERBS: &[&str] = &[
-    "create",
-    "start",
-    "status",
-    "exec",
-    "stop",
-    "resume",
-    "fork",
-    "delete",
-    "recover",
-    "job-start",
-    "job-run",
-    "job-status",
-    "job-logs",
-    "job-cancel",
-];
 
 static SIGNAL_RECEIVED: AtomicI32 = AtomicI32::new(0);
 
@@ -118,7 +108,7 @@ struct Layout {
     default_seed: PathBuf,
     kernel: PathBuf,
     initrd: PathBuf,
-    legacy_cli: PathBuf,
+    default_workspaces: PathBuf,
 }
 
 impl Layout {
@@ -131,11 +121,18 @@ impl Layout {
             .and_then(Path::parent)
             .ok_or_else(|| CliExit::Error("cannot determine repository root from executable path".into()))?
             .to_path_buf();
+        // Installed versions live at PREFIX/lib/litevm/versions/VERSION.
+        let installed = root.join("package.json").is_file()
+            && root.parent().and_then(Path::file_name) == Some(OsStr::new("versions"));
+        let default_workspaces = match root.ancestors().nth(4) {
+            Some(prefix) if installed => prefix.join("share/litevm/workspaces"),
+            _ => root.join("out/workspaces"),
+        };
         Ok(Self {
             default_seed: root.join("out/litevm-seed"),
             kernel: root.join("out/vmlinux-arm64"),
             initrd: root.join("out/initrd.gz"),
-            legacy_cli: root.join("scripts/litevm"),
+            default_workspaces,
             sandbox,
         })
     }
@@ -162,7 +159,7 @@ enum ParsedAction {
     Help(&'static str),
     Prepare(PrepareOpts),
     Run(RunOpts),
-    Delegate(Vec<OsString>),
+    Named(workspace::Named),
 }
 
 const TOP_HELP: &str = "\
@@ -170,13 +167,23 @@ usage: litevm [-h] {prepare,run,recover,job-start,job-run,job-status,job-logs,jo
 
 Run offline jobs and manage named Linux workspaces.
 
-commands (compiled Rust CLI):
+commands:
   prepare          import the locally prepared project image once
   run              run argv against a committed tree and return a verified patch
-
-additional commands (delegated to scripts/litevm):
-  create, start, status, exec, stop, resume, fork, delete, recover
-  job-start, job-run, job-status, job-logs, job-cancel
+  recover          reconcile a workspace or the entire store
+  job-start        start a job and print its ID
+  job-run          start a job and follow its output
+  job-status       show job state and output counts
+  job-logs         read retained stdout and stderr
+  job-cancel       cancel the job and wait for its terminal state
+  create           create a stopped workspace from the local seed
+  start            boot a stopped workspace
+  status           show workspace and running instance identity
+  exec             run argv in the named guest
+  stop             flush the disk and stop the guest
+  resume           boot a fresh guest from the stopped disk
+  fork             branch a stopped workspace under a new name
+  delete           remove a stopped workspace
 ";
 
 const PREPARE_HELP: &str = "\
@@ -214,6 +221,7 @@ fn os_to_utf8(arg: &OsStr, label: &str) -> Result<String, CliExit> {
 enum OptKind {
     Help,
     Value,
+    Flag,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -672,8 +680,14 @@ fn parse_cli(args: &[OsString], default_seed: &Path) -> Result<ParsedAction, Cli
         }
         return Ok(parsed);
     }
-    if DELEGATED_VERBS.contains(&verb.as_ref()) {
-        return Ok(ParsedAction::Delegate(args.to_vec()));
+    if let Some(parsed) = workspace::parse(&verb, rest, default_seed)? {
+        if !matches!(parsed, ParsedAction::Help(_)) && !extras.is_empty() {
+            return Err(CliExit::Usage(format!(
+                "litevm: error: unrecognized arguments: {}",
+                format_extras(&extras)
+            )));
+        }
+        return Ok(parsed);
     }
     Err(CliExit::Usage(format!(
         "litevm: error: argument op: invalid choice: '{verb}' (choose from 'prepare', 'run', ...)"
@@ -719,6 +733,7 @@ fn parse_prepare(args: &[OsString], default_seed: &Path) -> Result<ParsedAction,
                         _ => unreachable!(),
                     }
                 }
+                OptKind::Flag => unreachable!("no flag options"),
             },
             TokenClass::Ambiguous { matches } => {
                 return Err(CliExit::Usage(format!(
@@ -795,6 +810,7 @@ fn parse_run(args: &[OsString], default_seed: &Path) -> Result<ParsedAction, Cli
                         _ => unreachable!(),
                     }
                 }
+                OptKind::Flag => unreachable!("no flag options"),
             },
             TokenClass::Ambiguous { matches } => {
                 return Err(CliExit::Usage(format!(
@@ -1634,18 +1650,6 @@ fn cmd_run(layout: &Layout, opts: RunOpts) -> Result<i32, CliExit> {
     Ok(0)
 }
 
-fn delegate_legacy(layout: &Layout, args: &[OsString]) -> CliExit {
-    if let Some(sig_exit) = signal_exit_opt() {
-        return sig_exit;
-    }
-    let err = Command::new(&layout.legacy_cli).args(args).exec();
-    CliExit::Error(format!(
-        "failed to delegate '{}' to {}: {err}",
-        args.first().map(|a| a.to_string_lossy()).unwrap_or_default(),
-        layout.legacy_cli.display()
-    ))
-}
-
 fn run_main() -> Result<i32, CliExit> {
     install_signal_handlers();
     let layout = Layout::detect()?;
@@ -1660,7 +1664,7 @@ fn run_main() -> Result<i32, CliExit> {
             Ok(0)
         }
         ParsedAction::Run(opts) => cmd_run(&layout, opts),
-        ParsedAction::Delegate(argv) => Err(delegate_legacy(&layout, &argv)),
+        ParsedAction::Named(named) => workspace::run(named, &layout),
     }
 }
 
@@ -2002,7 +2006,7 @@ mod tests {
     fn parse_matches_argparse_double_dash_and_remainder_edges() {
         let seed = Path::new("/default/seed");
 
-        // Top-level `--` before subcommand works for prepare, run, and delegated verbs.
+        // Top-level `--` before subcommand works for prepare, run, and named verbs.
         assert!(matches!(
             parse_cli(&os(&["--", "prepare", "--images", "/a"]), seed).unwrap(),
             ParsedAction::Prepare(PrepareOpts { .. })
@@ -2013,7 +2017,7 @@ mod tests {
         ));
         assert!(matches!(
             parse_cli(&os(&["--", "create", "ws"]), seed).unwrap(),
-            ParsedAction::Delegate(_)
+            ParsedAction::Named(_)
         ));
         assert!(matches!(
             parse_cli(&os(&["--", "--help"]), seed),
