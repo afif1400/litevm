@@ -1,0 +1,1 @@
+Passed concurrent success/failure, timeout, verified binary/add/delete/symlink patch, no overwrite, dirty checkout isolation and disposable workspace cleanup.

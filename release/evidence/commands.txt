@@ -1,0 +1,33 @@
+The commands below were recorded for build A. Temporary directory names vary per run.
+The Cargo home was empty at entry. The HTTPS archive cache and OCI layers were warm.
+sandbox-exec -f deny.sb python3 scripts/release_inputs.py build --cache "$CACHE"
+
++ docker pull --platform linux/arm64 golang@sha256:4f1d79ab1bbfdacb2d668c31fa8a94e294af472a7f45c7b864c9ff44d07f3440
++ cargo fetch --locked
++ docker run --rm --pull never --platform linux/arm64 --network none --read-only --tmpfs /tmp:exec,size=650m -v /private/tmp/litevm-pp7-inputs.2y2q1h/new-cache/e2fsprogs-1.47.3.tar.gz:/inputs/e2fsprogs-1.47.3.tar.gz:ro -v /private/tmp/litevm-pp7-inputs.2y2q1h/new-cache/libarchive-3.8.2.tar.xz:/inputs/libarchive-3.8.2.tar.xz:ro -v /private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a/release/rootfs.sh:/build.sh:ro -v /private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a/out/image:/output golang@sha256:4f1d79ab1bbfdacb2d668c31fa8a94e294af472a7f45c7b864c9ff44d07f3440 bash /build.sh
++ cargo build --release --frozen --bin litevm --bin sandbox
++ cargo build --release --frozen --target aarch64-unknown-linux-musl --bin guest
++ docker run --rm --pull never --platform linux/arm64 --network none --read-only -v /private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a:/src:ro -v /var/folders/n1/801k0j1x4nx1_hg55vn_2k340000gn/T/tmpt8vrjf33:/inputs:ro -v /private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a/out:/src/out -w /src golang@sha256:4f1d79ab1bbfdacb2d668c31fa8a94e294af472a7f45c7b864c9ff44d07f3440 python3 scripts/initrd.py --inputs /inputs
++ rustc --edition=2021 -O libkrun/bridge.rs -L native=/private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a/out/lib -C link-arg=-Wl,-rpath,@executable_path/../../out/lib -o /private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a/target/release/krun-bridge
++ codesign --force -s - --entitlements libkrun/hv.plist /private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a/target/release/krun-bridge
++ codesign --verify --strict /private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a/target/release/krun-bridge
++ tar -xf /private/tmp/litevm-pp7-inputs.2y2q1h/new-cache/e2fsprogs-1.47.3.tar.gz -C /var/folders/n1/801k0j1x4nx1_hg55vn_2k340000gn/T/tmpt8vrjf33
++ ./configure --disable-nls --without-libarchive --disable-fuse2fs
++ make -s -j4 libs
++ make -s -j4 -C misc mke2fs
++ /private/tmp/litevm-pp7-inputs.2y2q1h/repeat-a/target/release/litevm prepare --images out/image
+
+Negative acquisition check (edited BusyBox APK):
+checksum mismatch for busybox-1.37.0-r20.apk: expected 9d25af67564c92a4a4c603462efdbcd23019e90b8785f1ebcad640cbb1551c93, received 218ec53184fc811aa18368e79c8dbde7b1a2f0614016ee3cb593a775f65e166d
+Negative acquisition check (BusyBox APK absent, HTTPS_PROXY=http://127.0.0.1:1):
++ curl -fLsS --retry 2 --output /private/tmp/litevm-pp7-inputs.2y2q1h/corrupt/tmp4z48jvic https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/busybox-1.37.0-r20.apk
+curl: (7) Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server
+Command '('curl', '-fLsS', '--retry', '2', '--output', '/private/tmp/litevm-pp7-inputs.2y2q1h/corrupt/tmp4z48jvic', 'https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/busybox-1.37.0-r20.apk')' returned non-zero exit status 7.
+
+cargo test --locked --offline
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
