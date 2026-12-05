@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import select
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
-CLI = Path(__file__).resolve().parents[1] / "scripts/litevm"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from named_cli import CLI
 
 
 class SessionJobs(unittest.TestCase):

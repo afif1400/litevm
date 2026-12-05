@@ -5,12 +5,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "scripts/litevm"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from named_cli import CLI, ROOT, pilot_cli
 
 
 class Lifecycle(unittest.TestCase):
@@ -116,10 +117,8 @@ class Lifecycle(unittest.TestCase):
         # sends its greeting. The client can disappear while it holds the lease.
         self.ok("create", "stalled")
         checkout = self.root / ".pilot"
-        scripts = checkout / "scripts"
-        shutil.copytree(ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        cli = pilot_cli(checkout)
         tools = checkout / "target/release"
-        tools.mkdir(parents=True)
         sandbox = tools / "sandbox"
         os.link(ROOT / "target/release/sandbox", sandbox)
         bridge = tools / "krun-bridge"
@@ -133,7 +132,7 @@ class Lifecycle(unittest.TestCase):
         )
         bridge.chmod(0o700)
         log = self.root / "stalled/boot.log"
-        with subprocess.Popen([scripts / "litevm", "start", "stalled"], env=self.env) as client:
+        with subprocess.Popen([cli, "start", "stalled"], env=self.env) as client:
             try:
                 end = time.monotonic() + 8
                 while not log.exists() or not log.read_text().strip().isdigit():
@@ -153,10 +152,8 @@ class Lifecycle(unittest.TestCase):
 
     def test_bridge_returns_freed_memory_unless_host_opts_out(self):
         checkout = self.root / ".pilot"
-        scripts = checkout / "scripts"
-        shutil.copytree(ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        cli = pilot_cli(checkout)
         tools = checkout / "target/release"
-        tools.mkdir(parents=True)
         os.link(ROOT / "target/release/sandbox", tools / "sandbox")
         bridge = tools / "krun-bridge"
         bridge.write_text(
@@ -171,7 +168,7 @@ class Lifecycle(unittest.TestCase):
             env = {k: v for k, v in self.env.items() if k != "SMOLVM_BALLOON_RECLAIM"}
             if host is not None:
                 env["SMOLVM_BALLOON_RECLAIM"] = host
-            result = subprocess.run([scripts / "litevm", "start", name], env=env,
+            result = subprocess.run([cli, "start", name], env=env,
                                     text=True, capture_output=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(expected, (self.root / name / "boot.log").read_text())
