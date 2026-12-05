@@ -88,7 +88,7 @@ fn test_names_and_transitions() {
     t.reject("stopped", &["stop", "demo"]);
     assert_eq!(first, t.record(&["status", "demo"]));
     t.ok(&["delete", "demo"]);
-    assert_ne!(first["workspace_id"], t.record(&["create", "demo"])["workspace_id"]);
+    assert_ne!(field(&first, "workspace_id"), field(&t.record(&["create", "demo"]), "workspace_id"));
 }
 
 #[test]
@@ -105,8 +105,8 @@ fn test_clean_boot_and_fork_isolation() {
     }
     t.reject("already exists", &["fork", "parent", "left"]);
     let resumed = t.record(&["resume", "parent"]);
-    assert_eq!(initial["workspace_id"], resumed["workspace_id"]);
-    assert_ne!(running["instance_id"], resumed["instance_id"]);
+    assert_eq!(field(&initial, "workspace_id"), field(&resumed, "workspace_id"));
+    assert_ne!(field(&running, "instance_id"), field(&resumed, "instance_id"));
     assert_ne!(boot, t.ok(&["exec", "parent", "--", "cat", "/proc/sys/kernel/random/boot_id"]));
     for name in ["parent", "left", "right"] {
         if name != "parent" {
@@ -166,7 +166,7 @@ fn test_controller_expires_stalled_handshake_after_client_loss() {
     let cli = pilot_cli(&checkout);
     let tools = checkout.join("target/release");
     fs::hard_link(release("sandbox"), tools.join("sandbox")).unwrap();
-    write_exec(&tools.join("krun-bridge"), "#!/bin/sh\necho $$ >&2\nexec nc -U \"$1\"\n", 0o700);
+    write_exec(&tools.join("krun-bridge"), "#!/bin/sh\necho $$ >&2\nnc -U \"$1\"\nsleep 120\n", 0o700);
     let log = t.root.join("stalled/boot.log");
     let pid = |log: &Path| fs::read_to_string(log).ok().map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));

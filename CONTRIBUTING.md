@@ -29,7 +29,7 @@ cargo test --locked
 python3 -m unittest discover -s tests
 ```
 
-For quick feedback, run only the unit tests, which boot nothing, or one area of the `vm` test by name. The `recovery` tests use private stores and boot nothing either.
+For quick feedback, run only the unit tests, which boot nothing, or one area of the `vm` test by name. The `recovery` tests use private stores and boot nothing either. Run plain `cargo test --locked` once before selecting the `cli` tests, because only that builds the mock helper they use.
 
 ```sh
 cargo test --locked --lib --bins

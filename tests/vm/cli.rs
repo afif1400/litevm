@@ -26,6 +26,7 @@ fn mock_sandbox() -> PathBuf {
 
 fn machine_processes_for(work: &Path) -> Vec<String> {
     let ps = run(Command::new("/bin/ps").args(["-axo", "pid,pgid,command"]), secs(30));
+    assert!(ps.status.success(), "ps failed: {}", text(&ps.stderr));
     let needle = format!("/{}/", work.file_name().unwrap().to_string_lossy());
     text(&ps.stdout).lines()
         .filter(|l| l.contains(&needle) && (l.contains("machine-start") || l.contains("krun-bridge")))
@@ -134,7 +135,7 @@ fn test_named_lifecycle_without_host_python() {
     assert_eq!(value(&["job-cancel", "nopy", &job])["state"], "cancelled");
     assert_eq!(value(&["stop", "nopy"]), created);
     let resumed = value(&["resume", "nopy"]);
-    assert_ne!(resumed["instance_id"], running["instance_id"]);
+    assert_ne!(field(&resumed, "instance_id"), field(&running, "instance_id"));
     assert_eq!(call(&["exec", "nopy", "--", "cat", "note"]), b"kept\n");
     call(&["stop", "nopy"]);
     let forked = value(&["fork", "nopy", "copy"]);
