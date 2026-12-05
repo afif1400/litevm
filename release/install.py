@@ -21,12 +21,14 @@ IMAGE = "out/image/rootfs.ext4"
 MANIFEST = "package.json"
 CLI = "target/release/litevm"
 BINARIES = tuple("target/release/" + n for n in ("litevm", "sandbox", "krun-bridge", "mke2fs"))
-SCRIPTS = ("scripts/litevm", "scripts/session_jobs.py",
-           "scripts/session_store.py", "scripts/named_workspace.py")
+# Packages before the Rust named workspace port shipped these. Accept them so
+# installed versions and delivered candidates stay readable.
+LEGACY_SCRIPTS = ("scripts/litevm", "scripts/session_jobs.py",
+                  "scripts/session_store.py", "scripts/named_workspace.py")
 LIBS = tuple("out/lib/" + n for n in ("libkrun.dylib", "libkrunfw.dylib", "libkrunfw.5.dylib",
                                       "libMoltenVK.dylib", "libepoxy.0.dylib", "libvirglrenderer.1.dylib"))
 ARTIFACTS = (*BINARIES, *LIBS, IMAGE, "out/vmlinux-arm64", "out/initrd.gz", "out/image/debian-packages.tsv")
-REQUIRED = {*ARTIFACTS, *SCRIPTS, IMAGE + ".sha256", "out/build-manifest.json"}
+REQUIRED = {*ARTIFACTS, IMAGE + ".sha256", "out/build-manifest.json"}
 SEED = "out/litevm-seed"
 SEED_FILES = [f"{SEED}/{n}" for n in ("base.ext4", "workspace.ext4", "machine.json", "machine.sha256")]
 # Directory ownership survives the gap between removing its last child and rmdir.
@@ -59,7 +61,7 @@ def read_manifest(raw):
         raise ValueError("incompatible or incomplete LiteVM package")
     for name, checksum in files.items():
         member_path(name)
-        if name not in REQUIRED and not name.startswith("out/notices/"):
+        if name not in REQUIRED and name not in LEGACY_SCRIPTS and not name.startswith("out/notices/"):
             raise ValueError(f"unexpected package member {name}")
         if not re.fullmatch("[a-f0-9]{64}", checksum):
             raise ValueError(f"invalid checksum for {name}")
@@ -267,7 +269,7 @@ def install_new(z, raw, files, package, tx, dest, lock):
             with z.open(name) as src, path.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
         verify(path, checksum)
-        path.chmod(0o555 if name in (*BINARIES, "scripts/litevm") else 0o444)
+        path.chmod(0o555 if name in (*BINARIES, LEGACY_SCRIPTS[0]) else 0o444)
     signed_helpers(stage)
 
     # Publish the ownership journal first. A retry can identify partial links

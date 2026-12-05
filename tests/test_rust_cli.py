@@ -784,18 +784,6 @@ class RustCliTests(unittest.TestCase):
         for work in active:
             self.assertEqual(self._machine_processes_for(work), [])
 
-    def test_delegated_named_verbs_work_through_compiled_binary(self):
-        store = self.root / "ws-store"
-        env = dict(os.environ, LITEVM_WORKSPACES=str(store))
-        r = subprocess.run([str(RUST_CLI), "create", "via-rust"], env=env, capture_output=True, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        rec = json.loads(r.stdout)
-        self.assertEqual(rec["name"], "via-rust")
-        self.assertEqual(rec["state"], "stopped")
-        r = subprocess.run([str(RUST_CLI), "delete", "via-rust"], env=env, capture_output=True, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout)["state"], "deleted")
-
     def test_submodule_checkout_rejected(self):
         sub = self.root / "sub"
         make_fixture_repo(sub)

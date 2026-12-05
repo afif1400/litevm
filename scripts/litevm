@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Run offline jobs and manage named Linux workspaces."""
-import argparse
+"""Run the compiled LiteVM CLI. scripts/patch_replay.py also loads this file as a library."""
 import base64
 import contextlib
 import hashlib
@@ -14,16 +13,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-# Installed versions live at PREFIX/lib/litevm/versions/VERSION.
-if (ROOT / "package.json").is_file() and ROOT.parent.name == "versions":
-    sys.dont_write_bytecode = True
-    DEFAULT_WORKSPACES = ROOT.parents[3] / "share/litevm/workspaces"
-else:
-    DEFAULT_WORKSPACES = ROOT / "out/workspaces"
-
 SANDBOX = ROOT / "target/release/sandbox"
 RUST_CLI = ROOT / "target/release/litevm"
-DEFAULT_SEED = ROOT / "out/litevm-seed"
 
 
 def checked(argv, **kwargs):
@@ -87,11 +78,6 @@ def _run_child(cmd, *, capture_stdout=False, capture_stderr=False, check=False):
     if check and proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout, stderr=stderr)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout=stdout, stderr=stderr)
-
-
-def prepare(args):
-    cli = require_rust_cli()
-    _run_child([str(cli), "prepare", f"--images={args.images}", f"--seed={args.seed}"], check=True)
 
 
 @contextlib.contextmanager
@@ -228,45 +214,13 @@ def run_job(args, *, replay_base=None):
                        sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
 
 
-def run(args):
-    status, result = run_job(args)
-    if result is not None:
-        print(json.dumps(result))
-    return status
-
-
 def main():
-    if len(sys.argv) > 1 and (
-        sys.argv[1] in ("prepare", "run")
-        or (len(sys.argv) > 2 and sys.argv[1] == "--" and sys.argv[2] in ("prepare", "run"))
-    ):
-        cli = require_rust_cli()
-        os.execv(str(cli), [str(cli), *sys.argv[1:]])
-    parser = argparse.ArgumentParser(description=__doc__)
-    subs = parser.add_subparsers(dest="op", required=True)
-    prep = subs.add_parser("prepare", help="import the locally prepared project image once")
-    prep.add_argument("--images", type=Path, required=True)
-    runner = subs.add_parser("run", help="run argv against a committed tree and return a verified patch")
-    runner.add_argument("--repo", type=Path, required=True)
-    runner.add_argument("--rev", default="HEAD")
-    runner.add_argument("--patch", type=Path, required=True)
-    runner.add_argument("--timeout", type=int, default=120)
-    runner.add_argument("command", nargs=argparse.REMAINDER)
-    for command in (prep, runner):
-        command.add_argument("--seed", type=Path, default=DEFAULT_SEED)
-    import named_workspace
-    named_workspace.arguments(subs, DEFAULT_SEED)
-    args = parser.parse_args()
-    if hasattr(args, "name"):
-        return named_workspace.run(args, DEFAULT_WORKSPACES, SANDBOX)
-    return {"prepare": prepare, "run": run}[args.op](args)
+    cli = require_rust_cli()
+    os.execv(str(cli), [str(cli), *sys.argv[1:]])
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
-        sys.exit(main())
-    except subprocess.CalledProcessError as error:
-        sys.exit(f"{Path(error.cmd[0]).name} failed with exit code {error.returncode}")
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        main()
+    except (OSError, RuntimeError) as error:
         sys.exit(str(error))

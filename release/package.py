@@ -20,7 +20,6 @@ def package(build, version, output, qualification):
     install.verify(manifest, install.digest(qualification))
     artifacts = json.loads(qualification.read_bytes())["artifacts"]
     files = {name: build / name for name in install.ARTIFACTS}
-    files.update({name: ROOT / name for name in install.SCRIPTS})
     files["out/build-manifest.json"] = manifest
     files[install.IMAGE + ".sha256"] = build / (install.IMAGE + ".sha256")
     for notice in (build / "out/notices").rglob("*"):
