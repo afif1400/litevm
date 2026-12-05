@@ -29,7 +29,7 @@ cat > "$TMPDIR/litevm-deny.sb" <<'PROFILE'
 PROFILE
 sandbox-exec -f "$TMPDIR/litevm-deny.sb" ls /absolute/path/to/dev-assets-v1
 sandbox-exec -f "$TMPDIR/litevm-deny.sb" cargo release-inputs build --cache "$CACHE"
-python3 scripts/litevm_smoke.py
+cargo test --locked --test vm smoke
 cargo test --locked
 ```
 

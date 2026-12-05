@@ -14,7 +14,7 @@ Use an Apple Silicon Mac with APFS, rustup, Rust with the aarch64-unknown-linux-
 
 ```sh
 scripts/setup-local
-python3 scripts/litevm_smoke.py
+cargo test --locked --test vm smoke
 target/release/litevm --help
 ```
 
