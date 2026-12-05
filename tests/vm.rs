@@ -1,0 +1,5 @@
+//! Drives the compiled `target/release/litevm` against real VMs and private stores.
+#[path = "vm/support.rs"]
+mod support;
+#[path = "vm/recovery.rs"]
+mod recovery;
