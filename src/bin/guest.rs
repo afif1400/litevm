@@ -192,7 +192,6 @@ mod linux {
                 let res = (|| -> io::Result<()> {
                     use std::os::fd::AsRawFd;
                     use std::os::unix::fs::OpenOptionsExt;
-                    const MAX_INPUT_PACK_BYTES: u64 = 512 * 1024 * 1024;
                     let mut opts = std::fs::OpenOptions::new();
                     opts.create(true)
                         .append(true)
@@ -207,7 +206,7 @@ mod linux {
                         ));
                     }
                     let new_len = meta.len().saturating_add(data.len() as u64);
-                    if new_len > MAX_INPUT_PACK_BYTES {
+                    if new_len > litevm::MAX_INPUT_PACK_BYTES {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
                             "input.pack exceeds size limit",

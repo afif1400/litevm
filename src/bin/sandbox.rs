@@ -74,7 +74,11 @@ fn serve(
     let cleanup = SocketPath(sock.to_owned());
     // When owned by a warm pool daemon, stdin is an ownership pipe. Losing the daemon
     // (including SIGKILL) immediately tears down this VM process group and removes sockets.
-    if pool_owned() && startup == Startup::Direct {
+    // Never arm unless this process leads its own process group, so inherited env vars
+    // cannot kill a caller's shell or parent group.
+    let self_pid = unsafe { libc::getpid() };
+    let is_pgrp_leader = unsafe { libc::getpgrp() == self_pid };
+    if pool_owned() && startup == Startup::Direct && is_pgrp_leader {
         let sock_copy = sock.to_owned();
         let vsock_copy = sock.with_file_name(format!("{}.vsock", sock.file_name().unwrap().to_string_lossy()));
         std::thread::spawn(move || {
@@ -87,7 +91,7 @@ fn serve(
             let _ = fs::remove_file(&sock_copy);
             let _ = fs::remove_file(&vsock_copy);
             unsafe {
-                libc::killpg(0, libc::SIGKILL);
+                libc::killpg(self_pid, libc::SIGKILL);
             }
             std::process::exit(0);
         });
@@ -104,6 +108,7 @@ fn serve(
     // SmolVM enables it by default the same way; an explicit host value still wins.
     if use_krun && env::var_os("SMOLVM_BALLOON_RECLAIM").is_none() { bridge.env("SMOLVM_BALLOON_RECLAIM", "1"); }
     bridge
+        .env_remove("LITEVM_POOL_OWNED")
         .env_remove("PROTOTYPE_IMAGE_ROOT")
         .env_remove("PROTOTYPE_MACHINE")
         .env_remove("PROTOTYPE_WORKSPACE_DISK")

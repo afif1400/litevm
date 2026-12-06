@@ -327,6 +327,7 @@ fn branch(sandbox: &Path, source: &Path, dest: &Path, locks: &[File]) -> Result<
     let fds: Vec<RawFd> = locks.iter().map(AsRawFd::as_raw_fd).collect();
     let mut command = Command::new(sandbox);
     command
+        .env_remove("LITEVM_POOL_OWNED")
         .arg("machine-branch-named")
         .arg(source)
         .arg(tx.join("disk"))
@@ -374,6 +375,7 @@ fn boot(sandbox: &Path, disk: &Path, lock: &File) -> Result<std::result::Result<
     let lock = unsafe { BorrowedFd::borrow_raw(lock.as_raw_fd()) }.try_clone_to_owned()?;
     let mut command = Command::new(sandbox);
     command
+        .env_remove("LITEVM_POOL_OWNED")
         .arg("machine-start-ready-v2")
         .arg(disk)
         .arg(&sock)

@@ -1122,11 +1122,14 @@ fn git_executable() -> &'static OsStr {
                 let mut candidates = Vec::new();
                 if let Some(dev) = env::var_os("DEVELOPER_DIR") {
                     if !dev.is_empty() {
-                        candidates.push(PathBuf::from(dev).join("usr/bin/git"));
+                        let dev_path = PathBuf::from(dev);
+                        candidates.push(dev_path.join("usr/bin/git"));
+                        candidates.push(dev_path.join("Contents/Developer/usr/bin/git"));
                     }
                 }
                 if let Ok(selected) = fs::canonicalize("/var/db/xcode_select_link") {
                     candidates.push(selected.join("usr/bin/git"));
+                    candidates.push(selected.join("Contents/Developer/usr/bin/git"));
                 }
                 candidates.push(PathBuf::from(
                     "/Library/Developer/CommandLineTools/usr/bin/git",
@@ -1583,7 +1586,8 @@ impl MachineGuard {
     fn start(sandbox: &Path, disk: &Path, sock: &Path, ephemeral: bool) -> Result<Self, CliExit> {
         check_interrupted()?;
         let mut cmd = Command::new(sandbox);
-        cmd.arg("machine-start")
+        cmd.env_remove("LITEVM_POOL_OWNED")
+            .arg("machine-start")
             .arg(disk)
             .arg(sock)
             .stdin(Stdio::null())
@@ -1740,7 +1744,8 @@ impl VmSession {
 
 fn spawn_pool_daemon(sandbox: &Path, pool_dir: &Path, seed: &Path) {
     let mut cmd = Command::new(sandbox);
-    cmd.arg("pool-serve")
+    cmd.env_remove("LITEVM_POOL_OWNED")
+        .arg("pool-serve")
         .arg(pool_dir)
         .arg(seed)
         .stdin(Stdio::null())
@@ -1761,7 +1766,7 @@ fn spawn_pool_daemon(sandbox: &Path, pool_dir: &Path, seed: &Path) {
 fn validate_claimed_vm_sock(pool_dir: &Path, vm_sock: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     if !vm_sock.is_absolute()
-        || vm_sock.file_name() != Some(OsStr::new("socket"))
+        || vm_sock.file_name() != Some(OsStr::new("s"))
         || vm_sock
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
@@ -1777,7 +1782,7 @@ fn validate_claimed_vm_sock(pool_dir: &Path, vm_sock: &Path) -> bool {
     let Some(vm_name) = vm_dir.file_name().and_then(OsStr::to_str) else {
         return false;
     };
-    if !vm_name.starts_with("vm-") || vm_name.len() <= 3 {
+    if !vm_name.starts_with("v-") || vm_name.len() <= 2 {
         return false;
     }
     let uid = unsafe { libc::geteuid() };
@@ -1801,13 +1806,21 @@ fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<Po
         return None;
     }
     let pool_dir = litevm::pool_dir_for(sandbox, seed)?;
+    let uid = unsafe { libc::geteuid() };
+    let parent = pool_dir.parent()?;
+    let parent_meta = fs::symlink_metadata(parent).ok()?;
+    if !parent_meta.is_dir()
+        || parent_meta.uid() != uid
+        || (parent_meta.permissions().mode() & 0o077) != 0
+    {
+        return None;
+    }
     if let Ok(meta) = fs::symlink_metadata(&pool_dir) {
-        let uid = unsafe { libc::geteuid() };
         if !meta.is_dir() || meta.uid() != uid || (meta.permissions().mode() & 0o077) != 0 {
             return None;
         }
     }
-    let pool_sock = pool_dir.join("pool.sock");
+    let pool_sock = pool_dir.join("p.sock");
     let mut conn = match UnixStream::connect(&pool_sock) {
         Ok(s) => s,
         Err(_) => {
@@ -1841,7 +1854,12 @@ fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<Po
     })
 }
 
-fn upload_pack_raw(session: &VmSession, sock: &Path, pack: &Path) -> Result<bool, CliExit> {
+enum RawUpload {
+    Done,
+    Unsupported,
+}
+
+fn upload_pack_raw(session: &VmSession, sock: &Path, pack: &Path) -> Result<RawUpload, CliExit> {
     let mut file = File::open(pack)?;
     let max_payload = RAW_UPLOAD_CHUNK_BYTES.min(LIMIT - UPLOAD_PREFIX.len());
     let mut buf = vec![0u8; max_payload];
@@ -1871,7 +1889,7 @@ fn upload_pack_raw(session: &VmSession, sock: &Path, pack: &Path) -> Result<bool
             }
             map_rpc_err(e)
         })?;
-        let _err = read_frame(&mut rpc).map_err(|e| {
+        let err = read_frame(&mut rpc).map_err(|e| {
             if let Err(lease_err) = session.check_alive() {
                 return lease_err;
             }
@@ -1880,14 +1898,30 @@ fn upload_pack_raw(session: &VmSession, sock: &Path, pack: &Path) -> Result<bool
         check_interrupted()?;
         session.check_alive()?;
         if status != 0 {
-            return Ok(false);
+            // Only fall back to shell base64 upload when an older guest does not recognize
+            // UPLOAD_PREFIX (exit 125 invalid argv / 127 command not found). Never fall back
+            // on explicit handler rejections such as the 512 MiB cap or symlink refusal.
+            if status == 125 || status == 127 {
+                return Ok(RawUpload::Unsupported);
+            }
+            let detail = String::from_utf8_lossy(&err).trim().to_owned();
+            if detail.is_empty() {
+                return Err(CliExit::Error(format!(
+                    "guest pack upload failed with exit code {status}"
+                )));
+            }
+            return Err(CliExit::Error(detail));
         }
     }
-    Ok(true)
+    Ok(RawUpload::Done)
 }
 
 fn setup_guest_repo(session: &VmSession, sock: &Path, pack: &Path, tree: &str) -> Result<(), CliExit> {
-    let pack_len = fs::metadata(pack)?.len() as usize;
+    let pack_len = fs::metadata(pack)?.len();
+    if pack_len > litevm::MAX_INPUT_PACK_BYTES {
+        return Err(CliExit::Error("input.pack exceeds size limit".into()));
+    }
+    let pack_len = pack_len as usize;
     if pack_len <= UPLOAD_CHUNK_BYTES {
         let data = fs::read(pack)?;
         let encoded = base64_encode(&data);
@@ -1907,7 +1941,7 @@ fn setup_guest_repo(session: &VmSession, sock: &Path, pack: &Path, tree: &str) -
         )
         .map(|_| ());
     }
-    if !upload_pack_raw(session, sock, pack)? {
+    if matches!(upload_pack_raw(session, sock, pack)?, RawUpload::Unsupported) {
         guest_exec(session, sock, ": > input.pack", &[], false)?;
         upload_pack(session, sock, "input.pack", pack)?;
     }
@@ -2020,7 +2054,8 @@ fn cmd_prepare(layout: &Layout, opts: PrepareOpts) -> Result<(), CliExit> {
     fs::write(&grants_path, b"{}")?;
 
     let mut cmd = Command::new(&layout.sandbox);
-    cmd.arg("machine-create")
+    cmd.env_remove("LITEVM_POOL_OWNED")
+        .arg("machine-create")
         .arg(&opts.seed)
         .arg(&spec_path)
         .arg(&grants_path)
@@ -2088,6 +2123,7 @@ fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::V
                 }
                 let mut branch_cmd = Command::new(&layout.sandbox);
                 branch_cmd
+                    .env_remove("LITEVM_POOL_OWNED")
                     .env("LITEVM_EPHEMERAL", "1")
                     .arg("machine-branch")
                     .arg(&opts.seed)
