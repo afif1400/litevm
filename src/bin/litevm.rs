@@ -8,7 +8,8 @@ mod store;
 mod workspace;
 
 use litevm::{
-    args_blob, read_frame, read_number, write_frame, DEADLINE_PREFIX, MORE_OUTPUT, WORKSPACE_STOP,
+    args_blob, read_frame, read_number, write_frame, DEADLINE_PREFIX, LIMIT, MORE_OUTPUT,
+    UPLOAD_PREFIX,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,22 +18,25 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     os::unix::{
-        fs::PermissionsExt,
+        fs::{MetadataExt, PermissionsExt},
         net::UnixStream,
         process::CommandExt,
     },
     path::{Component, Path, PathBuf},
     process::{Child, Command, ExitCode, Stdio},
-    sync::atomic::{AtomicI32, Ordering},
+    sync::{
+        atomic::{AtomicI32, Ordering},
+        OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(180);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_JOB_TIMEOUT_SECS: i64 = 2_147_483;
 const UPLOAD_CHUNK_BYTES: usize = 48 * 1024;
+const RAW_UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 static SIGNAL_RECEIVED: AtomicI32 = AtomicI32::new(0);
 
@@ -906,8 +910,11 @@ fn is_sha1_hex(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn wait_child(child: &mut Child, timeout: Duration, label: &str) -> Result<std::process::ExitStatus, CliExit> {
-    let deadline = Instant::now() + timeout;
+fn wait_child_poll(
+    child: &mut Child,
+    deadline: Instant,
+    label: &str,
+) -> Result<std::process::ExitStatus, CliExit> {
     let mut pause = Duration::from_millis(1);
     loop {
         if let Some(sig_exit) = signal_exit_opt() {
@@ -929,6 +936,106 @@ fn wait_child(child: &mut Child, timeout: Duration, label: &str) -> Result<std::
         thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(20));
     }
+}
+
+#[cfg(target_os = "macos")]
+fn wait_child(child: &mut Child, timeout: Duration, label: &str) -> Result<std::process::ExitStatus, CliExit> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let deadline = Instant::now() + timeout;
+    if let Some(sig_exit) = signal_exit_opt() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(sig_exit);
+    }
+    if let Some(status) = child.try_wait()? {
+        if let Some(sig_exit) = signal_exit_opt() {
+            return Err(sig_exit);
+        }
+        return Ok(status);
+    }
+    let kq_raw = unsafe { libc::kqueue() };
+    if kq_raw < 0 {
+        return wait_child_poll(child, deadline, label);
+    }
+    let kq = unsafe { OwnedFd::from_raw_fd(kq_raw) };
+    let change = libc::kevent {
+        ident: child.id() as usize,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    let mut registered = false;
+    loop {
+        if let Some(sig_exit) = signal_exit_opt() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(sig_exit);
+        }
+        if let Some(status) = child.try_wait()? {
+            if let Some(sig_exit) = signal_exit_opt() {
+                return Err(sig_exit);
+            }
+            return Ok(status);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CliExit::Error(format!("{label} timed out")));
+        }
+        let rem = (deadline - now).min(Duration::from_millis(200));
+        let ts = libc::timespec {
+            tv_sec: rem.as_secs() as libc::time_t,
+            tv_nsec: rem.subsec_nanos() as libc::c_long,
+        };
+        let mut out: libc::kevent = unsafe { std::mem::zeroed() };
+        let (changelist, nchanges) = if registered {
+            (std::ptr::null(), 0)
+        } else {
+            (&change as *const libc::kevent, 1)
+        };
+        let n = unsafe { libc::kevent(kq.as_raw_fd(), changelist, nchanges, &mut out, 1, &ts) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if err.raw_os_error() == Some(libc::ESRCH) {
+                let status = child.wait()?;
+                if let Some(sig_exit) = signal_exit_opt() {
+                    return Err(sig_exit);
+                }
+                return Ok(status);
+            }
+            return wait_child_poll(child, deadline, label);
+        }
+        if n == 0 {
+            registered = true;
+            continue;
+        }
+        if (out.flags & libc::EV_ERROR) != 0 {
+            if out.data == libc::ESRCH as isize {
+                let status = child.wait()?;
+                if let Some(sig_exit) = signal_exit_opt() {
+                    return Err(sig_exit);
+                }
+                return Ok(status);
+            }
+            return wait_child_poll(child, deadline, label);
+        }
+        let status = child.wait()?;
+        if let Some(sig_exit) = signal_exit_opt() {
+            return Err(sig_exit);
+        }
+        return Ok(status);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wait_child(child: &mut Child, timeout: Duration, label: &str) -> Result<std::process::ExitStatus, CliExit> {
+    wait_child_poll(child, Instant::now() + timeout, label)
 }
 
 fn run_checked(
@@ -991,8 +1098,53 @@ fn run_checked(
     Ok(out)
 }
 
+fn git_executable() -> &'static OsStr {
+    static GIT_BIN: OnceLock<OsString> = OnceLock::new();
+    GIT_BIN.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            // On macOS, /usr/bin/git is an xcrun shim that adds ~5 ms per spawn.
+            // Respect any custom `git` earlier on PATH; only bypass /usr/bin/git itself.
+            let first_on_path = env::var_os("PATH").and_then(|paths| {
+                env::split_paths(&paths).find_map(|dir| {
+                    let cand = dir.join("git");
+                    if cand.is_file()
+                        && fs::metadata(&cand)
+                            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                    {
+                        Some(cand)
+                    } else {
+                        None
+                    }
+                })
+            });
+            if first_on_path.as_deref() == Some(Path::new("/usr/bin/git")) {
+                let mut candidates = Vec::new();
+                if let Some(dev) = env::var_os("DEVELOPER_DIR") {
+                    candidates.push(PathBuf::from(dev).join("usr/bin/git"));
+                }
+                candidates.push(PathBuf::from(
+                    "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+                ));
+                candidates.push(PathBuf::from(
+                    "/Library/Developer/CommandLineTools/usr/bin/git",
+                ));
+                for cand in candidates {
+                    if cand.is_file()
+                        && fs::metadata(&cand)
+                            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                    {
+                        return cand.into_os_string();
+                    }
+                }
+            }
+        }
+        OsString::from("git")
+    })
+}
+
 fn git_command(repo: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(git_executable());
     for (k, _) in env::vars_os() {
         if k.as_encoded_bytes().starts_with(b"GIT_") {
             cmd.env_remove(k);
@@ -1056,6 +1208,106 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<String, CliExit> {
         .trim()
         .to_owned();
     Ok(commit)
+}
+
+fn resolve_commit_and_tree(repo: &Path, rev: &str) -> Result<(String, String), CliExit> {
+    if rev == "HEAD" || is_sha1_hex(rev) {
+        let rev_commit = format!("{rev}^{{commit}}");
+        let out = local_git(
+            repo,
+            &[
+                "log",
+                "-1",
+                "--no-walk",
+                "--format=%H%n%T",
+                "--end-of-options",
+                &rev_commit,
+                "--",
+            ],
+            None,
+            true,
+        )?;
+        let text = String::from_utf8(out)
+            .map_err(|_| CliExit::Error("this image supports SHA-1 Git repositories".into()))?;
+        let mut lines = text.lines();
+        if let (Some(c), Some(t), None) = (lines.next(), lines.next(), lines.next()) {
+            let commit = c.trim().to_owned();
+            let tree = t.trim().to_owned();
+            if !is_sha1_hex(&tree) {
+                return Err(CliExit::Error(
+                    "this image supports SHA-1 Git repositories".into(),
+                ));
+            }
+            return Ok((commit, tree));
+        }
+    }
+    let commit = resolve_commit(repo, rev)?;
+    let tree_raw = local_git(
+        repo,
+        &["rev-parse", &format!("{commit}^{{tree}}")],
+        None,
+        true,
+    )?;
+    let tree = String::from_utf8(tree_raw)
+        .map_err(|_| CliExit::Error("this image supports SHA-1 Git repositories".into()))?
+        .trim()
+        .to_owned();
+    if !is_sha1_hex(&tree) {
+        return Err(CliExit::Error(
+            "this image supports SHA-1 Git repositories".into(),
+        ));
+    }
+    Ok((commit, tree))
+}
+
+fn source_objects_dir(repo: &Path) -> Option<PathBuf> {
+    let dot_git_obj = repo.join(".git/objects");
+    if dot_git_obj.is_dir() {
+        return fs::canonicalize(dot_git_obj).ok();
+    }
+    let bare_obj = repo.join("objects");
+    if bare_obj.is_dir() && repo.join("HEAD").is_file() {
+        return fs::canonicalize(bare_obj).ok();
+    }
+    None
+}
+
+fn prepare_review_repo(
+    source_repo: &Path,
+    review: &Path,
+    pack: &Path,
+    tree: &str,
+) -> Result<(), CliExit> {
+    if let Some(objects_dir) = source_objects_dir(source_repo) {
+        if let Some(obj_str) = objects_dir.to_str() {
+            if !obj_str.contains('\n') {
+                // Minimal bare Git dir with read-only alternates: zero writes to source_repo,
+                // skips both `git init` and `git index-pack`.
+                fs::create_dir_all(review.join("objects/info"))?;
+                fs::create_dir_all(review.join("refs"))?;
+                fs::write(review.join("HEAD"), b"ref: refs/heads/main\n")?;
+                fs::write(
+                    review.join("config"),
+                    b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
+                )?;
+                fs::write(
+                    review.join("objects/info/alternates"),
+                    format!("{obj_str}\n").as_bytes(),
+                )?;
+                local_git(review, &["read-tree", tree], None, false)?;
+                return Ok(());
+            }
+        }
+    }
+    local_git(
+        review,
+        &["init", "-q", "--template=", "--object-format=sha1"],
+        None,
+        false,
+    )?;
+    local_git_from_file(review, &["index-pack", "--stdin"], pack)?;
+    local_git(review, &["read-tree", tree], None, false)?;
+    Ok(())
 }
 
 fn base64_encode(input: &[u8]) -> String {
@@ -1307,31 +1559,13 @@ fn guest_exec_timeout(
     }
 }
 
-fn workspace_stop(sock: &Path) -> Result<(), CliExit> {
-    check_interrupted()?;
-    let mut client = connect_unix(sock)?;
-    let mut rpc = DeadlineIo::new(&mut client, HELPER_TIMEOUT, HELPER_TIMEOUT, "workspace-stop")
-        .map_err(map_rpc_err)?;
-    write_frame(&mut rpc, WORKSPACE_STOP).map_err(map_rpc_err)?;
-    let status = read_number(&mut rpc).map_err(map_rpc_err)?;
-    let _out = read_frame(&mut rpc).map_err(map_rpc_err)?;
-    let err = read_frame(&mut rpc).map_err(map_rpc_err)?;
-    check_interrupted()?;
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(CliExit::Error(String::from_utf8_lossy(&err).into_owned()))
-    }
-}
-
 struct MachineGuard {
     child: Child,
-    sock: PathBuf,
     stopped: bool,
 }
 
 impl MachineGuard {
-    fn start(sandbox: &Path, disk: &Path, sock: &Path) -> Result<Self, CliExit> {
+    fn start(sandbox: &Path, disk: &Path, sock: &Path, ephemeral: bool) -> Result<Self, CliExit> {
         check_interrupted()?;
         let mut cmd = Command::new(sandbox);
         cmd.arg("machine-start")
@@ -1339,6 +1573,9 @@ impl MachineGuard {
             .arg(sock)
             .stdin(Stdio::null())
             .stdout(Stdio::null());
+        if ephemeral {
+            cmd.env("LITEVM_EPHEMERAL", "1");
+        }
         // Match Python `start_new_session=True` so Drop can kill the whole bridge process group.
         unsafe {
             cmd.pre_exec(|| {
@@ -1352,45 +1589,21 @@ impl MachineGuard {
         let child = cmd.spawn().map_err(|e| CliExit::Error(format!("sandbox: {e}")))?;
         let mut guard = Self {
             child,
-            sock: sock.to_path_buf(),
             stopped: false,
         };
         let deadline = Instant::now() + START_TIMEOUT;
+        let mut pause = Duration::from_micros(500);
         while !sock.exists() {
             check_interrupted()?;
             if guard.child.try_wait()?.is_some() || Instant::now() >= deadline {
                 check_interrupted()?;
                 return Err(CliExit::Error("guest did not start".into()));
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(pause);
+            pause = (pause * 2).min(Duration::from_millis(5));
         }
         check_interrupted()?;
         Ok(guard)
-    }
-
-    fn stop(&mut self) -> Result<(), CliExit> {
-        if self.stopped {
-            return Ok(());
-        }
-        workspace_stop(&self.sock)?;
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        let mut pause = Duration::from_millis(1);
-        loop {
-            check_interrupted()?;
-            if let Some(status) = self.child.try_wait()? {
-                check_interrupted()?;
-                if !status.success() {
-                    return Err(CliExit::Error("guest shutdown failed".into()));
-                }
-                self.stopped = true;
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(CliExit::Error("guest shutdown timed out".into()));
-            }
-            thread::sleep(pause);
-            pause = (pause * 2).min(Duration::from_millis(20));
-        }
     }
 }
 
@@ -1404,9 +1617,183 @@ impl Drop for MachineGuard {
                 }
             }
             let _ = self.child.wait();
+            if pid > 0 {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    if unsafe { libc::killpg(pid, 0) } == -1
+                        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                    {
+                        break;
+                    }
+                    thread::sleep(Duration::from_micros(500));
+                }
+            }
             self.stopped = true;
         }
     }
+}
+
+struct PoolLease {
+    conn: UnixStream,
+    sock: PathBuf,
+    released: bool,
+}
+
+impl Drop for PoolLease {
+    fn drop(&mut self) {
+        if !self.released {
+            let _ = self.conn.set_write_timeout(Some(Duration::from_secs(3)));
+            let _ = self.conn.set_read_timeout(Some(Duration::from_secs(3)));
+            if write_frame(&mut self.conn, b"release").is_ok() {
+                let _ = read_frame(&mut self.conn);
+            }
+            self.released = true;
+        }
+    }
+}
+
+enum VmSession {
+    Cold(#[allow(dead_code)] MachineGuard),
+    Pooled(PoolLease),
+}
+
+impl VmSession {
+    fn sock<'a>(&'a self, default_sock: &'a Path) -> &'a Path {
+        match self {
+            VmSession::Cold(_) => default_sock,
+            VmSession::Pooled(lease) => &lease.sock,
+        }
+    }
+}
+
+fn spawn_pool_daemon(sandbox: &Path, pool_dir: &Path, seed: &Path) {
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("pool-serve")
+        .arg(pool_dir)
+        .arg(seed)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let _ = cmd.spawn();
+}
+
+fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<PoolLease> {
+    if env::var_os("LITEVM_POOL").as_deref() == Some(OsStr::new("0")) {
+        return None;
+    }
+    let pool_dir = litevm::pool_dir_for(sandbox, seed)?;
+    if let Ok(meta) = fs::symlink_metadata(&pool_dir) {
+        let uid = unsafe { libc::getuid() };
+        if !meta.is_dir() || meta.uid() != uid || (meta.permissions().mode() & 0o077) != 0 {
+            return None;
+        }
+    }
+    let pool_sock = pool_dir.join("pool.sock");
+    let mut conn = match UnixStream::connect(&pool_sock) {
+        Ok(s) => s,
+        Err(_) => {
+            spawn_pool_daemon(sandbox, &pool_dir, seed);
+            return None;
+        }
+    };
+    let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = conn.set_write_timeout(Some(Duration::from_millis(500)));
+    if write_frame(&mut conn, b"claim").is_err() {
+        return None;
+    }
+    let Ok(reply) = read_frame(&mut conn) else {
+        return None;
+    };
+    let rest = reply.strip_prefix(b"ok\0")?;
+    let sock_str = std::str::from_utf8(rest).ok()?;
+    let vm_sock = PathBuf::from(sock_str);
+    if !vm_sock.exists() {
+        return None;
+    }
+    // Expose `work/socket` as a symlink so lifecycle/signal probes observe it consistently.
+    let _ = std::os::unix::fs::symlink(&vm_sock, work_sock);
+    Some(PoolLease {
+        conn,
+        sock: vm_sock,
+        released: false,
+    })
+}
+
+fn upload_pack_raw(sock: &Path, pack: &Path) -> Result<bool, CliExit> {
+    let mut file = File::open(pack)?;
+    let max_payload = RAW_UPLOAD_CHUNK_BYTES.min(LIMIT - UPLOAD_PREFIX.len());
+    let mut buf = vec![0u8; max_payload];
+    let mut frame = Vec::with_capacity(UPLOAD_PREFIX.len() + max_payload);
+    loop {
+        check_interrupted()?;
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        frame.clear();
+        frame.extend_from_slice(UPLOAD_PREFIX);
+        frame.extend_from_slice(&buf[..n]);
+        let mut client = connect_unix(sock)?;
+        let mut rpc = DeadlineIo::new(&mut client, HELPER_TIMEOUT, HELPER_TIMEOUT, "sandbox")
+            .map_err(map_rpc_err)?;
+        write_frame(&mut rpc, &frame).map_err(map_rpc_err)?;
+        let status = read_number(&mut rpc).map_err(map_rpc_err)?;
+        let _out = read_frame(&mut rpc).map_err(map_rpc_err)?;
+        let _err = read_frame(&mut rpc).map_err(map_rpc_err)?;
+        check_interrupted()?;
+        if status != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn setup_guest_repo(sock: &Path, pack: &Path, tree: &str) -> Result<(), CliExit> {
+    let pack_len = fs::metadata(pack)?.len() as usize;
+    if pack_len <= UPLOAD_CHUNK_BYTES {
+        let data = fs::read(pack)?;
+        let encoded = base64_encode(&data);
+        return guest_exec(
+            sock,
+            "mkdir repo; cd repo; \
+             git -c core.fsync=none init -q --template= --object-format=sha1; \
+             printf %s \"$1\" | base64 -d > ../input.pack; \
+             git -c core.fsync=none index-pack --stdin < ../input.pack >/dev/null; \
+             rm ../input.pack; \
+             base=$(echo snapshot | git -c core.fsync=none -c user.name=Agent -c user.email=agent@local commit-tree \"$2\"); \
+             git -c core.fsync=none reset -q --hard \"$base\"; \
+             test \"$(git write-tree)\" = \"$2\"",
+            &[&encoded, tree],
+            false,
+        )
+        .map(|_| ());
+    }
+    if !upload_pack_raw(sock, pack)? {
+        guest_exec(sock, ": > input.pack", &[], false)?;
+        upload_pack(sock, "input.pack", pack)?;
+    }
+    guest_exec(
+        sock,
+        "mkdir repo; cd repo; \
+         git -c core.fsync=none init -q --template= --object-format=sha1; \
+         git -c core.fsync=none index-pack --stdin < ../input.pack >/dev/null; \
+         rm ../input.pack; \
+         base=$(echo snapshot | git -c core.fsync=none -c user.name=Agent -c user.email=agent@local commit-tree \"$1\"); \
+         git -c core.fsync=none reset -q --hard \"$base\"; \
+         test \"$(git write-tree)\" = \"$1\"",
+        &[tree],
+        false,
+    )?;
+    Ok(())
 }
 
 fn upload_pack(sock: &Path, dest: &str, pack: &Path) -> Result<(), CliExit> {
@@ -1542,29 +1929,8 @@ fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::V
         Err(e) => return Err(CliExit::from(e)),
     }
 
-    let commit = resolve_commit(&opts.repo, &opts.rev)?;
-
-    let tree_raw = local_git(
-        &opts.repo,
-        &["rev-parse", &format!("{commit}^{{tree}}")],
-        None,
-        true,
-    )?;
-    let tree = String::from_utf8(tree_raw)
-        .map_err(|_| CliExit::Error("this image supports SHA-1 Git repositories".into()))?
-        .trim()
-        .to_owned();
-    if !is_sha1_hex(&tree) {
-        return Err(CliExit::Error(
-            "this image supports SHA-1 Git repositories".into(),
-        ));
-    }
-    let entries = local_git(&opts.repo, &["ls-tree", "-rz", &commit], None, true)?;
-    if entries
-        .split(|&b| b == 0)
-        .any(|entry| entry.starts_with(b"160000 "))
-    {
-        return Err(CliExit::Error("submodule checkouts are unsupported".into()));
+    if !opts.repo.exists() {
+        let _ = resolve_commit(&opts.repo, &opts.rev)?;
     }
 
     let work = tempfile::Builder::new()
@@ -1572,88 +1938,161 @@ fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::V
         .tempdir_in("/tmp")?;
     fs::set_permissions(work.path(), fs::Permissions::from_mode(0o700))?;
 
-    let pack = work.path().join("tree.pack");
-    local_git_to_file(
-        &opts.repo,
-        &["pack-objects", "--revs", "--stdout"],
-        Some(format!("{tree}\n").as_bytes()),
-        &pack,
-    )?;
-
-    // A separate host object database and index validate the result without touching the checkout.
-    let review = work.path().join("review");
-    fs::create_dir(&review)?;
-    local_git(
-        &review,
-        &["init", "-q", "--template=", "--object-format=sha1"],
-        None,
-        false,
-    )?;
-    local_git_from_file(&review, &["index-pack", "--stdin"], &pack)?;
-    local_git(&review, &["read-tree", &tree], None, false)?;
-
     let grants = work.path().join("grants.json");
     fs::write(&grants, b"{}")?;
     let disk = work.path().join("disk");
     let sock = work.path().join("socket");
+    let pack = work.path().join("tree.pack");
+    let review = work.path().join("review");
+    fs::create_dir(&review)?;
 
-    let mut branch_cmd = Command::new(&layout.sandbox);
-    branch_cmd
-        .arg("machine-branch")
-        .arg(&opts.seed)
-        .arg(&disk)
-        .arg(&grants)
-        .stdout(Stdio::null());
-    run_checked(branch_cmd, "sandbox", None, false, HELPER_TIMEOUT)?;
+    let (commit, tree, expected_tree, patch_bytes) = thread::scope(
+        |scope| -> Result<(String, String, Option<(String, Vec<u8>)>, Option<i32>), CliExit> {
+            // Claim a pre-booted single-use VM from the pool (or fall back to fast cold boot)
+            // in parallel with host Git snapshotting.
+            let vm_handle = scope.spawn(|| -> Result<VmSession, CliExit> {
+                if let Some(lease) = try_claim_warm_vm(&layout.sandbox, &opts.seed, &sock) {
+                    return Ok(VmSession::Pooled(lease));
+                }
+                let mut branch_cmd = Command::new(&layout.sandbox);
+                branch_cmd
+                    .env("LITEVM_EPHEMERAL", "1")
+                    .arg("machine-branch")
+                    .arg(&opts.seed)
+                    .arg(&disk)
+                    .arg(&grants)
+                    .stdout(Stdio::null());
+                run_checked(branch_cmd, "sandbox", None, false, HELPER_TIMEOUT)?;
+                Ok(VmSession::Cold(MachineGuard::start(
+                    &layout.sandbox,
+                    &disk,
+                    &sock,
+                    true,
+                )?))
+            });
 
-    let (expected_tree, patch_bytes) = {
-        let mut machine = MachineGuard::start(&layout.sandbox, &disk, &sock)?;
-        guest_exec(
-            &sock,
-            "mkdir repo; cd repo; git init -q --template= --object-format=sha1; : > ../input.pack",
-            &[],
-            false,
-        )?;
-        upload_pack(&sock, "input.pack", &pack)?;
-        guest_exec(
-            &sock,
-            "cd repo; git index-pack --stdin < ../input.pack >/dev/null; rm ../input.pack; \
-             base=$(echo snapshot | git -c user.name=Agent -c user.email=agent@local commit-tree \"$1\"); \
-             git reset -q --hard \"$base\"; test \"$(git write-tree)\" = \"$1\"",
-            &[&tree],
-            false,
-        )?;
+            let host_prep = (|| -> Result<(String, String), CliExit> {
+                let (commit, tree) = resolve_commit_and_tree(&opts.repo, &opts.rev)?;
+                let repo_path = opts.repo.as_path();
+                let commit_ref = commit.as_str();
+                let tree_ref = tree.as_str();
+                let pack_path = pack.as_path();
+                thread::scope(|gscope| -> Result<(), CliExit> {
+                    let pack_handle = gscope.spawn(move || {
+                        local_git_to_file(
+                            repo_path,
+                            &["pack-objects", "--revs", "--stdout", "--compression=0", "--window=0"],
+                            Some(format!("{tree_ref}\n").as_bytes()),
+                            pack_path,
+                        )
+                    });
+                    let entries = local_git(repo_path, &["ls-tree", "-rz", commit_ref], None, true)?;
+                    if entries
+                        .split(|&b| b == 0)
+                        .any(|entry| entry.starts_with(b"160000 "))
+                    {
+                        let _ = pack_handle.join();
+                        return Err(CliExit::Error("submodule checkouts are unsupported".into()));
+                    }
+                    pack_handle
+                        .join()
+                        .map_err(|_| CliExit::Error("git pack-objects thread panicked".into()))??;
+                    Ok(())
+                })?;
+                Ok((commit, tree))
+            })();
 
-        let launch = "cd /workspace/repo; export PATH=/opt/go/bin:$PATH; exec \"$@\"";
-        let timeout_ms = (opts.timeout * 1000).to_string();
-        let host_timeout = Duration::from_secs(opts.timeout as u64 + 20);
-        let status = guest_exec_timeout(&sock, &timeout_ms, launch, &opts.command, host_timeout)?;
-        if status != 0 {
-            machine.stop()?;
-            return Ok((status, None));
-        }
+            let (commit, tree) = match host_prep {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = vm_handle.join();
+                    return Err(e);
+                }
+            };
 
-        let expected_raw = guest_exec(
-            &sock,
-            "cd repo; git add -A -- .; git write-tree",
-            &[],
-            true,
-        )?;
-        let expected_tree = String::from_utf8(expected_raw)
-            .map_err(|_| CliExit::Error("returned patch does not reproduce guest tree".into()))?
-            .trim()
-            .to_owned();
-        let patch_bytes = guest_exec(
-            &sock,
-            "cd repo; git diff --cached --no-ext-diff --no-textconv --binary --full-index --no-renames \"$1\" --",
-            &[&tree],
-            true,
-        )?;
-        machine.stop()?;
-        (expected_tree, patch_bytes)
-    };
+            // Prepare the isolated host review repo in parallel with VM boot and guest execution.
+            let source_repo = opts.repo.as_path();
+            let review_dir = review.as_path();
+            let pack_file = pack.as_path();
+            let review_tree = tree.clone();
+            let review_handle = scope.spawn(move || -> Result<(), CliExit> {
+                prepare_review_repo(source_repo, review_dir, pack_file, &review_tree)
+            });
 
-    let verified = verify_guest_patch(&review, &expected_tree, &patch_bytes)?;
+            let machine = vm_handle
+                .join()
+                .map_err(|_| CliExit::Error("vm start thread panicked".into()))??;
+            let vm_sock = machine.sock(&sock).to_path_buf();
+
+            setup_guest_repo(&vm_sock, &pack, &tree)?;
+
+            let launch = "cd /workspace/repo; export PATH=/opt/go/bin:$PATH; exec \"$@\"";
+            let timeout_ms = (opts.timeout * 1000).to_string();
+            let host_timeout = Duration::from_secs(opts.timeout as u64 + 20);
+            let status =
+                guest_exec_timeout(&vm_sock, &timeout_ms, launch, &opts.command, host_timeout)?;
+            if status != 0 {
+                drop(machine);
+                let _ = review_handle.join();
+                return Ok((commit, tree, None, Some(status)));
+            }
+
+            let expected_raw = guest_exec(
+                &vm_sock,
+                "cd repo; git -c core.fsync=none add -A -- .; git -c core.fsync=none write-tree",
+                &[],
+                true,
+            )?;
+            let expected_tree = String::from_utf8(expected_raw)
+                .map_err(|_| CliExit::Error("returned patch does not reproduce guest tree".into()))?
+                .trim()
+                .to_owned();
+            let patch_bytes = guest_exec(
+                &vm_sock,
+                "cd repo; git diff --cached --no-ext-diff --no-textconv --binary --full-index --no-renames \"$1\" --",
+                &[&tree],
+                true,
+            )?;
+
+            // Kill the disposable VM in parallel with host-side patch verification.
+            let teardown = scope.spawn(move || drop(machine));
+            let verified = if patch_bytes.is_empty() {
+                if !is_sha1_hex(&expected_tree) || expected_tree != tree {
+                    let _ = teardown.join();
+                    let _ = review_handle.join();
+                    return Err(CliExit::Error(
+                        "returned patch does not reproduce guest tree".into(),
+                    ));
+                }
+                let _ = review_handle.join();
+                expected_tree
+            } else {
+                let review_res = review_handle
+                    .join()
+                    .map_err(|_| CliExit::Error("review setup thread panicked".into()))?;
+                if let Err(e) = review_res {
+                    let _ = teardown.join();
+                    return Err(e);
+                }
+                match verify_guest_patch(&review, &expected_tree, &patch_bytes) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = teardown.join();
+                        return Err(e);
+                    }
+                }
+            };
+            let _ = teardown.join();
+            Ok((commit, tree, Some((verified, patch_bytes)), None))
+        },
+    )?;
+
+    let _ = tree;
+    if let Some(status) = patch_bytes {
+        return Ok((status, None));
+    }
+    let (verified, patch_bytes) = expected_tree.expect("verified patch on exit 0");
+
     check_interrupted()?;
     publish_patch_no_overwrite(&patch, &patch_bytes)?;
 

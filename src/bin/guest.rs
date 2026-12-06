@@ -16,7 +16,7 @@ mod linux {
         sync::Mutex,
         thread,
     };
-    use litevm::{deadline_ms, invalid, read_frame, reply, CANCEL_PREFIX, DEADLINE_PREFIX, LIMIT, MORE_OUTPUT, START_PREFIX, STREAM_PREFIX};
+    use litevm::{deadline_ms, invalid, read_frame, reply, CANCEL_PREFIX, DEADLINE_PREFIX, LIMIT, MORE_OUTPUT, START_PREFIX, STREAM_PREFIX, UPLOAD_PREFIX};
 
     fn forward(mut pipe: impl Read, socket: &Mutex<&mut File>, stderr: bool) -> io::Result<()> {
         let mut buffer = [0u8; 16384];
@@ -188,6 +188,30 @@ mod linux {
                 continue;
             }
             jobs.reap()?;
+            if let Some(data) = blob.strip_prefix(UPLOAD_PREFIX) {
+                let res = (|| -> io::Result<()> {
+                    use std::os::unix::fs::{chown, OpenOptionsExt};
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.create(true).append(true).mode(0o600);
+                    let mut f = opts.open("/workspace/input.pack")?;
+                    f.write_all(data)?;
+                    let (uid, gid) = match File::open(session_path()) {
+                        Ok(sf) => {
+                            let cfg: litevm::WorkloadConfig = serde_json::from_reader(sf)?;
+                            (cfg.uid, cfg.gid)
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (1000, 1000),
+                        Err(e) => return Err(e),
+                    };
+                    chown("/workspace/input.pack", Some(uid), Some(gid))?;
+                    Ok(())
+                })();
+                match res {
+                    Ok(()) => reply(&mut stream, 0, &[], &[])?,
+                    Err(e) => reply(&mut stream, 1, &[], e.to_string().as_bytes())?,
+                }
+                continue;
+            }
             if let Some(id) = blob.strip_prefix(CANCEL_PREFIX) {
                 match jobs.cancel(id) {
                     Ok(()) => reply(&mut stream, 0, &[], &[])?,

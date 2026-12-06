@@ -7,6 +7,7 @@ pub const STREAM_PREFIX: &[u8] = b"\0stream-v1\0";
 pub const DEADLINE_PREFIX: &[u8] = b"\0deadline-ms-v1\0";
 pub const START_PREFIX: &[u8] = b"\0start-v1\0";
 pub const CANCEL_PREFIX: &[u8] = b"\0cancel-v1\0";
+pub const UPLOAD_PREFIX: &[u8] = b"\0upload-v1\0";
 pub fn deadline_ms(value: &str) -> io::Result<i32> {
     value.parse::<i32>().ok().filter(|n| *n > 0)
         .ok_or_else(|| invalid("deadline must be 1..2147483647 milliseconds"))
@@ -83,6 +84,26 @@ pub struct WorkloadConfig {
 pub const ENABLE_JOBS: &[u8] = b"\0session-jobs-v1";
 pub const JOB_LOG_CAP: usize = 65536;
 
+/// Compute the deterministic private `/tmp/litevm-pool-<hex>` directory for a `(sandbox, seed)` pair.
+/// Keyed by canonical paths plus `seed/machine.sha256` so rebuilt seeds or mock helpers never collide.
+pub fn pool_dir_for(sandbox: &std::path::Path, seed: &std::path::Path) -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let seed_sha = std::fs::read(seed.join("machine.sha256")).ok()?;
+    if seed_sha.len() != 64 {
+        return None;
+    }
+    let canon_sandbox = std::fs::canonicalize(sandbox).ok()?;
+    let canon_seed = std::fs::canonicalize(seed).ok()?;
+    let mut h = Sha256::new();
+    h.update(canon_sandbox.as_os_str().as_encoded_bytes());
+    h.update(b"\0");
+    h.update(canon_seed.as_os_str().as_encoded_bytes());
+    h.update(b"\0");
+    h.update(&seed_sha);
+    let digest = format!("{:x}", h.finalize());
+    Some(std::path::PathBuf::from(format!("/tmp/litevm-pool-{}", &digest[..16])))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum JobRequest {
@@ -134,5 +155,30 @@ mod job_tests {
         assert_eq!(log.page(0).unwrap(), (13, vec![1; 16384]));
         assert_eq!(log.page(log.total - 4).unwrap().1, [1, 2, 3, 4]);
         assert!(log.page(log.total + 1).is_err());
+    }
+
+    #[test]
+    fn pool_dir_key_tracks_sandbox_seed_and_checksum() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox_a = tmp.path().join("sandbox-a");
+        let sandbox_b = tmp.path().join("sandbox-b");
+        let seed = tmp.path().join("seed");
+        std::fs::write(&sandbox_a, b"a").unwrap();
+        std::fs::write(&sandbox_b, b"b").unwrap();
+        std::fs::create_dir(&seed).unwrap();
+
+        // Missing or malformed machine.sha256 opts out of pooling (e.g. mock seeds).
+        assert_eq!(pool_dir_for(&sandbox_a, &seed), None);
+        std::fs::write(seed.join("machine.sha256"), b"short").unwrap();
+        assert_eq!(pool_dir_for(&sandbox_a, &seed), None);
+
+        std::fs::write(seed.join("machine.sha256"), "a".repeat(64)).unwrap();
+        let dir1 = pool_dir_for(&sandbox_a, &seed).unwrap();
+        assert!(dir1.to_str().unwrap().starts_with("/tmp/litevm-pool-"));
+        assert_eq!(pool_dir_for(&sandbox_a, &seed).unwrap(), dir1);
+        assert_ne!(pool_dir_for(&sandbox_b, &seed).unwrap(), dir1);
+
+        std::fs::write(seed.join("machine.sha256"), "b".repeat(64)).unwrap();
+        assert_ne!(pool_dir_for(&sandbox_a, &seed).unwrap(), dir1);
     }
 }

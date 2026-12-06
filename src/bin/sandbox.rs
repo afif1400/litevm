@@ -2,6 +2,8 @@
 mod image_disk;
 #[path = "sandbox/machine.rs"]
 mod machine;
+#[path = "sandbox/pool_daemon.rs"]
+mod pool_daemon;
 #[path = "sandbox/session.rs"]
 mod session;
 use std::{
@@ -23,6 +25,10 @@ enum Startup {
     Direct,
     Pool,
     Notify,
+}
+
+fn ephemeral() -> bool {
+    env::var_os("LITEVM_EPHEMERAL").as_deref() == Some(std::ffi::OsStr::new("1"))
 }
 
 fn serve(
@@ -73,7 +79,14 @@ fn serve(
     // The bundled libkrun only returns guest-freed memory to macOS when this is set.
     // SmolVM enables it by default the same way; an explicit host value still wins.
     if use_krun && env::var_os("SMOLVM_BALLOON_RECLAIM").is_none() { bridge.env("SMOLVM_BALLOON_RECLAIM", "1"); }
-    bridge.env_remove("PROTOTYPE_IMAGE_ROOT").env_remove("PROTOTYPE_MACHINE").env_remove("PROTOTYPE_WORKSPACE_DISK");
+    bridge
+        .env_remove("PROTOTYPE_IMAGE_ROOT")
+        .env_remove("PROTOTYPE_MACHINE")
+        .env_remove("PROTOTYPE_WORKSPACE_DISK")
+        .env_remove("PROTOTYPE_WORKSPACE_SYNC");
+    if ephemeral() && startup == Startup::Direct {
+        bridge.env("PROTOTYPE_WORKSPACE_SYNC", "0");
+    }
     if let Some(m) = machine {
         bridge.env("PROTOTYPE_MACHINE", "1").env("PROTOTYPE_CPUS", m.profile.cpus.to_string())
             .env("PROTOTYPE_MEMORY_MIB", m.profile.memory_mib.to_string()).env_remove("PROTOTYPE_SDK_DISK");
@@ -132,6 +145,7 @@ fn serve(
     let startup_deadline = journal.as_ref().map(|_| Instant::now() + Duration::from_secs(15));
     let result = (|| {
         if let Some(private) = transport {
+            use std::os::fd::AsRawFd;
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 match private.accept() {
@@ -146,7 +160,12 @@ fn serve(
                 if child.try_wait()?.is_some() || Instant::now() >= deadline {
                     return Err(io::Error::other("libkrun guest did not connect; see boot log"));
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                let mut pfd = libc::pollfd {
+                    fd: private.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                unsafe { libc::poll(&mut pfd, 1, 5) };
             }
         }
         relay(listener, child.stdin.take().unwrap(), child.stdout.take().unwrap(),
@@ -339,12 +358,14 @@ fn main() -> io::Result<()> {
         [op,s,k,i,source @ ..] if matches!(op.as_str(), "serve" | "serve-pool") && source.len() <= 1 => serve(Path::new(s),k,i,source,if op=="serve-pool" { Startup::Pool } else { Startup::Direct },None,None),
         [op,s,k,i,w,source @ ..] if op=="serve-workspace" && source.len() <= 1 => serve(Path::new(s),k,i,source,Startup::Direct,Some(Path::new(w)),None),
         [op,dir,spec,grants] if op=="machine-create" => machine::create(dir.as_ref(),spec.as_ref(),grants.as_ref()),
-        [op,source,dest,grants] if op=="machine-branch" => machine::branch(source.as_ref(),dest.as_ref(),grants.as_ref(), None),
-        [op,source,dest,grants,id] if op=="machine-branch-named" => machine::branch(source.as_ref(),dest.as_ref(),grants.as_ref(), Some(id)),
+        [op,pool_dir,seed] if op=="pool-serve" => pool_daemon::serve(pool_dir.as_ref(), seed.as_ref()),
+        [op,seed] if op=="pool-stop" => pool_daemon::stop(seed.as_ref()),
+        [op,source,dest,grants] if op=="machine-branch" => machine::branch(source.as_ref(),dest.as_ref(),grants.as_ref(), None, !ephemeral()),
+        [op,source,dest,grants,id] if op=="machine-branch-named" => machine::branch(source.as_ref(),dest.as_ref(),grants.as_ref(), Some(id), true),
         [op,dir,sock] if op=="machine-start" => machine::start(dir.as_ref(),sock.as_ref(),Startup::Direct),
         [op] if op=="named-start-protocol" => { println!("2"); Ok(()) },
         [op,dir,sock] if op=="machine-start-ready-v2" => machine::start(dir.as_ref(),sock.as_ref(),Startup::Notify),
-        [op,source,dest] if op=="workspace-branch" => branch_workspace(Path::new(source), Path::new(dest), None),
+        [op,source,dest] if op=="workspace-branch" => branch_workspace(Path::new(source), Path::new(dest), None, true),
         [op,w] if op=="workspace-create" => create_workspace(Path::new(w), None),
         [op,s] if op=="workspace-stop" => {
             let mut client = UnixStream::connect(s)?;
@@ -391,7 +412,7 @@ fn main() -> io::Result<()> {
 const USAGE: &str = "usage: sandbox machine-create DIR PROFILE.json GRANTS.json | machine-branch SOURCE NEW_DIR GRANTS.json | machine-branch-named SOURCE NEW_DIR GRANTS.json ID | machine-start|machine-start-ready-v2 DIR SOCKET | workspace-create DIR | workspace-branch SOURCE NEW_DIR | serve-workspace SOCKET KERNEL INITRD DIR [READ_ONLY_DIRECTORY] | workspace-stop SOCKET | serve SOCKET KERNEL INITRD [READ_ONLY_DIRECTORY] | exec|exec-stream|job-start SOCKET COMMAND [ARGS...] | exec-timeout SOCKET MILLISECONDS COMMAND [ARGS...] | job-cancel SOCKET JOB_ID | stop SOCKET";
 
 fn create_workspace(dir: &Path, machine: Option<&machine::Machine>) -> io::Result<()> {
-    publish_workspace(dir, machine, None, |staging| {
+    publish_workspace(dir, machine, None, true, |staging| {
         let file = fs::File::create_new(staging)?;
         let size_mib = machine.map_or_else(machine::default_workspace_mib, |m| m.profile.workspace_mib);
         file.set_len(u64::from(size_mib) * 1024 * 1024)?;
@@ -404,7 +425,27 @@ fn create_workspace(dir: &Path, machine: Option<&machine::Machine>) -> io::Resul
     })
 }
 
-fn branch_workspace(source: &Path, dest: &Path, machine: Option<&machine::Machine>) -> io::Result<()> {
+pub(crate) fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        extern "C" {
+            fn clonefile(src: *const std::ffi::c_char, dst: *const std::ffi::c_char, flags: u32) -> i32;
+        }
+        let src_c = CString::new(src.as_os_str().as_bytes())?;
+        let dst_c = CString::new(dst.as_os_str().as_bytes())?;
+        if unsafe { clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::copy(src, dst).map(|_| ())
+    }
+}
+
+fn branch_workspace(source: &Path, dest: &Path, machine: Option<&machine::Machine>, durable: bool) -> io::Result<()> {
     let lease = fs::File::open(source)?;
     lease.try_lock_shared().map_err(|e| io::Error::other(format!("workspace lock: {e}")))?;
     if machine.is_none() && source.join("machine.json").try_exists()? {
@@ -414,36 +455,23 @@ fn branch_workspace(source: &Path, dest: &Path, machine: Option<&machine::Machin
     if !fs::symlink_metadata(&image)?.is_file() {
         return Err(invalid("expected a regular workspace image"));
     }
-    publish_workspace(dest, machine, Some(source), |staging| {
-        // Request a copy-on-write clone on macOS and surface filesystem errors.
-        #[cfg(target_os = "macos")]
-        {
-            use std::{ffi::CString, os::unix::ffi::OsStrExt};
-            extern "C" {
-                fn clonefile(src: *const std::ffi::c_char, dst: *const std::ffi::c_char, flags: u32) -> i32;
-            }
-            let src = CString::new(image.as_os_str().as_bytes())?;
-            let dst = CString::new(staging.as_os_str().as_bytes())?;
-            if unsafe { clonefile(src.as_ptr(), dst.as_ptr(), 0) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        }
-        #[cfg(not(target_os = "macos"))]
-        { fs::copy(&image, staging).map(|_| ()) }
-    })
+    publish_workspace(dest, machine, Some(source), durable, |staging| clone_file(&image, staging))
 }
 
-fn publish_workspace(dir: &Path, machine: Option<&machine::Machine>, parent_machine: Option<&Path>, populate: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+fn publish_workspace(dir: &Path, machine: Option<&machine::Machine>, parent_machine: Option<&Path>, durable: bool, populate: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let parent = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let tmp = tempfile::Builder::new().prefix(".machine-").tempdir_in(parent)?;
     fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700))?;
     let image = tmp.path().join("workspace.ext4");
     populate(&image)?;
-    fs::File::open(&image)?.sync_all()?;
-    if let Some(m) = machine { m.save(tmp.path(), parent_machine)?; }
-    fs::File::open(tmp.path())?.sync_all()?;
+    if durable {
+        fs::File::open(&image)?.sync_all()?;
+    }
+    if let Some(m) = machine { m.save(tmp.path(), parent_machine, durable)?; }
+    if durable {
+        fs::File::open(tmp.path())?.sync_all()?;
+    }
     let src = CString::new(tmp.path().as_os_str().as_bytes())?;
     let dst = CString::new(dir.as_os_str().as_bytes())?;
     #[cfg(target_os = "macos")]
@@ -452,5 +480,9 @@ fn publish_workspace(dir: &Path, machine: Option<&machine::Machine>, parent_mach
     let status = unsafe { libc::renameat2(libc::AT_FDCWD, src.as_ptr(), libc::AT_FDCWD, dst.as_ptr(), libc::RENAME_NOREPLACE) };
     if status < 0 { return Err(io::Error::last_os_error()); }
     let _ = tmp.keep();
-    fs::File::open(parent)?.sync_all()
+    if durable {
+        fs::File::open(parent)?.sync_all()
+    } else {
+        Ok(())
+    }
 }

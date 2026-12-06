@@ -1,7 +1,7 @@
 // Standalone, opt-in macOS launcher. ABI from the bundled libkrun's pinned libkrun.h.
 use std::{
     env,
-    ffi::{c_char, CString},
+    ffi::{c_char, CStr, CString},
     fs::File,
     io::{self, Read},
     os::fd::AsRawFd,
@@ -38,14 +38,20 @@ extern "C" {
         ro: bool,
     ) -> i32;
     fn krun_add_virtio_console_default(ctx: u32, input: i32, out: i32, err: i32) -> i32;
+    fn krun_get_last_error() -> *const c_char;
     fn krun_start_enter(ctx: u32) -> i32;
 }
 fn check(op: &str, status: i32) -> io::Result<i32> {
     if status < 0 {
-        return Err(io::Error::other(format!(
-            "{op}: {}",
-            io::Error::from_raw_os_error(-status)
-        )));
+        let detail = unsafe {
+            let p = krun_get_last_error();
+            if p.is_null() { None } else { CStr::from_ptr(p).to_str().ok() }
+        };
+        let os_err = io::Error::from_raw_os_error(-status);
+        return Err(io::Error::other(match detail {
+            Some(msg) if !msg.is_empty() => format!("{op}: {os_err} ({msg})"),
+            _ => format!("{op}: {os_err}"),
+        }));
     }
     Ok(status)
 }
@@ -108,8 +114,12 @@ fn main() -> io::Result<()> {
         }
         if let Some(path) = env::var_os("PROTOTYPE_WORKSPACE_DISK") {
             let path = CString::new(path.as_encoded_bytes())?;
+            let sync_mode = match env::var("PROTOTYPE_WORKSPACE_SYNC").as_deref() {
+                Ok("0") => 0,
+                _ => 2,
+            };
             check(
-                "workspace, full flush",
+                "workspace",
                 krun_add_disk3(
                     ctx,
                     c"workspace".as_ptr(),
@@ -117,7 +127,7 @@ fn main() -> io::Result<()> {
                     0,
                     false,
                     false,
-                    2,
+                    sync_mode,
                 ),
             )?;
             cmd.push_str(if sdk.is_some() {

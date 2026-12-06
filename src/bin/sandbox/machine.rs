@@ -76,6 +76,40 @@ fn digest(path: &str) -> io::Result<String> {
     file_digest(&file)
 }
 
+#[cfg(target_os = "macos")]
+fn file_digest(mut file: &fs::File) -> io::Result<String> {
+    #[repr(C)]
+    struct CcSha256Ctx {
+        count: [u32; 2],
+        hash: [u32; 8],
+        wbuf: [u32; 16],
+    }
+    extern "C" {
+        fn CC_SHA256_Init(c: *mut CcSha256Ctx) -> i32;
+        fn CC_SHA256_Update(c: *mut CcSha256Ctx, data: *const std::ffi::c_void, len: u32) -> i32;
+        fn CC_SHA256_Final(md: *mut u8, c: *mut CcSha256Ctx) -> i32;
+    }
+    let mut ctx = CcSha256Ctx { count: [0; 2], hash: [0; 8], wbuf: [0; 16] };
+    unsafe { CC_SHA256_Init(&mut ctx) };
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        unsafe { CC_SHA256_Update(&mut ctx, buf.as_ptr().cast(), n as u32) };
+    }
+    let mut out = [0u8; 32];
+    unsafe { CC_SHA256_Final(out.as_mut_ptr(), &mut ctx) };
+    let mut hex = String::with_capacity(64);
+    for b in out {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn file_digest(mut file: &fs::File) -> io::Result<String> {
     let mut hash = Sha256::new();
     io::copy(&mut file, &mut hash)?;
@@ -243,7 +277,7 @@ impl Machine {
         Ok(Some(file))
     }
 
-    pub fn save(&self, dir: &Path, parent: Option<&Path>) -> io::Result<()> {
+    pub fn save(&self, dir: &Path, parent: Option<&Path>, durable: bool) -> io::Result<()> {
         let mut record = self.clone();
         if let Some(file) = self.snapshot_image(parent, dir)? {
             if self.imported_image.is_none() {
@@ -258,7 +292,9 @@ impl Machine {
                 }
                 record.image_sha256 = Some(actual);
             }
-            file.sync_all()?;
+            if durable {
+                file.sync_all()?;
+            }
             record.imported_image = Some(image_disk::Identity::read(&file)?);
         }
         let bytes = serde_json::to_vec_pretty(&record)?;
@@ -274,7 +310,9 @@ impl Machine {
         ] {
             let mut f = fs::File::create_new(dir.join(name))?;
             f.write_all(&data)?;
-            f.sync_all()?;
+            if durable {
+                f.sync_all()?;
+            }
         }
         Ok(())
     }
@@ -298,12 +336,28 @@ pub fn create(dir: &Path, spec: &Path, grants: &Path) -> io::Result<()> {
     create_workspace(dir, Some(&machine))
 }
 
-pub fn branch(source: &Path, dest: &Path, grants: &Path, workspace_id: Option<&str>) -> io::Result<()> {
+pub fn branch(source: &Path, dest: &Path, grants: &Path, workspace_id: Option<&str>, durable: bool) -> io::Result<()> {
     let mut machine = Machine::load(source)?;
     machine.workspace_id = workspace_id.map(str::to_owned);
     machine.grants = read_json(grants)?;
     machine.validate_grants()?;
-    branch_workspace(source, dest, Some(&machine))
+    branch_workspace(source, dest, Some(&machine), durable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_digest_matches_sha2_crate() {
+        let mut f = tempfile::tempfile().unwrap();
+        let data: Vec<u8> = (0..(512 * 1024 + 137)).map(|i| (i % 251) as u8).collect();
+        f.write_all(&data).unwrap();
+        use std::io::Seek;
+        f.rewind().unwrap();
+        let expected = format!("{:x}", Sha256::digest(&data));
+        assert_eq!(file_digest(&f).unwrap(), expected);
+    }
 }
 
 pub(super) fn start(dir: &Path, socket: &Path, startup: Startup) -> io::Result<()> {
