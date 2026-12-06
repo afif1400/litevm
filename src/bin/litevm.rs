@@ -1805,7 +1805,8 @@ fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<Po
     if env::var_os("LITEVM_POOL").as_deref() == Some(OsStr::new("0")) {
         return None;
     }
-    let pool_dir = litevm::pool_dir_for(sandbox, seed)?;
+    let canon_seed = fs::canonicalize(seed).ok()?;
+    let pool_dir = litevm::pool_dir_for(sandbox, &canon_seed)?;
     let uid = unsafe { libc::geteuid() };
     let parent = pool_dir.parent()?;
     let parent_meta = fs::symlink_metadata(parent).ok()?;
@@ -1824,7 +1825,7 @@ fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<Po
     let mut conn = match UnixStream::connect(&pool_sock) {
         Ok(s) => s,
         Err(_) => {
-            spawn_pool_daemon(sandbox, &pool_dir, seed);
+            spawn_pool_daemon(sandbox, &pool_dir, &canon_seed);
             return None;
         }
     };
@@ -1918,11 +1919,7 @@ fn upload_pack_raw(session: &VmSession, sock: &Path, pack: &Path) -> Result<RawU
 
 fn setup_guest_repo(session: &VmSession, sock: &Path, pack: &Path, tree: &str) -> Result<(), CliExit> {
     let pack_len = fs::metadata(pack)?.len();
-    if pack_len > litevm::MAX_INPUT_PACK_BYTES {
-        return Err(CliExit::Error("input.pack exceeds size limit".into()));
-    }
-    let pack_len = pack_len as usize;
-    if pack_len <= UPLOAD_CHUNK_BYTES {
+    if pack_len <= UPLOAD_CHUNK_BYTES as u64 {
         let data = fs::read(pack)?;
         let encoded = base64_encode(&data);
         return guest_exec(
@@ -2149,7 +2146,7 @@ fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::V
                     let pack_handle = gscope.spawn(move || {
                         local_git_to_file(
                             repo_path,
-                            &["pack-objects", "--revs", "--stdout", "--compression=0", "--window=0"],
+                            &["pack-objects", "--revs", "--stdout", "--compression=1", "--window=0"],
                             Some(format!("{tree_ref}\n").as_bytes()),
                             pack_path,
                         )

@@ -38,18 +38,17 @@ struct WarmVm {
     pid: libc::pid_t,
     /// Closing this pipe triggers the child `sandbox` ownership watchdog even if this daemon is SIGKILLed.
     _owner_pipe: Option<ChildStdin>,
+    reaped: bool,
 }
 
 impl WarmVm {
     fn terminate(mut self) {
         drop(self._owner_pipe.take());
-        if self.pid > 0 {
+        if !self.reaped && self.pid > 0 {
             unsafe {
                 libc::killpg(self.pid, libc::SIGKILL);
             }
-        }
-        let _ = self.child.wait();
-        if self.pid > 0 {
+            let _ = self.child.wait();
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
                 if unsafe { libc::killpg(self.pid, 0) } == -1
@@ -394,6 +393,17 @@ fn pid_matches_vm_instance(
         && argv[3] == expected_sock.as_os_str().as_bytes()
 }
 
+fn read_vm_pgid(vm_fd: RawFd, uid: libc::uid_t) -> Option<libc::pid_t> {
+    let mut pgid_file = openat_file_nofollow(vm_fd, c"pgid", libc::O_RDONLY, 0).ok()?;
+    let pst = fstat_fd(pgid_file.as_raw_fd()).ok()?;
+    if !is_regular_owned(&pst, uid) || pst.st_size > 64 {
+        return None;
+    }
+    let mut raw = String::new();
+    pgid_file.read_to_string(&mut raw).ok()?;
+    raw.trim().parse::<libc::pid_t>().ok()
+}
+
 /// Reap one marked, user-owned `v-*` VM directory inside `dir_fd`.
 /// Never follows symlinks and never deletes unmarked directories.
 fn reap_stale_vm_dir(dir_fd: RawFd, name: &str, pool_dir: &Path, sandbox: &Path) {
@@ -417,30 +427,21 @@ fn reap_stale_vm_dir(dir_fd: RawFd, name: &str, pool_dir: &Path, sandbox: &Path)
         return;
     }
     let vm_dir = pool_dir.join(name);
-    if let Ok(mut pgid_file) = openat_file_nofollow(vm_fd.as_raw_fd(), c"pgid", libc::O_RDONLY, 0) {
-        if let Ok(pst) = fstat_fd(pgid_file.as_raw_fd()) {
-            if is_regular_owned(&pst, uid) && pst.st_size <= 64 {
-                let mut raw = String::new();
-                if pgid_file.read_to_string(&mut raw).is_ok() {
-                    if let Ok(pgid) = raw.trim().parse::<libc::pid_t>() {
-                        let expected_disk = vm_dir.join("disk");
-                        let expected_sock = vm_dir.join(VM_SOCK_NAME);
-                        if pid_matches_vm_instance(pgid, sandbox, &expected_disk, &expected_sock) {
-                            unsafe {
-                                libc::killpg(pgid, libc::SIGKILL);
-                            }
-                            let deadline = Instant::now() + Duration::from_secs(2);
-                            while Instant::now() < deadline {
-                                if unsafe { libc::killpg(pgid, 0) } == -1
-                                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-                                {
-                                    break;
-                                }
-                                thread::sleep(Duration::from_millis(5));
-                            }
-                        }
-                    }
+    if let Some(pgid) = read_vm_pgid(vm_fd.as_raw_fd(), uid) {
+        let expected_disk = vm_dir.join("disk");
+        let expected_sock = vm_dir.join(VM_SOCK_NAME);
+        if pid_matches_vm_instance(pgid, sandbox, &expected_disk, &expected_sock) {
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if unsafe { libc::killpg(pgid, 0) } == -1
+                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                {
+                    break;
                 }
+                thread::sleep(Duration::from_millis(5));
             }
         }
     }
@@ -549,6 +550,7 @@ impl Pool {
             child,
             pid,
             _owner_pipe: owner_pipe,
+            reaped: false,
         };
 
         // Wait until the socket appears, then run a no-op `/bin/true` probe to confirm
@@ -556,7 +558,12 @@ impl Pool {
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut pause = Duration::from_micros(500);
         while !sock.exists() {
-            if vm.child.try_wait()?.is_some() || Instant::now() >= deadline {
+            if vm.child.try_wait()?.is_some() {
+                vm.reaped = true;
+                vm.terminate();
+                return Err(io::Error::other("warm VM socket did not appear"));
+            }
+            if Instant::now() >= deadline {
                 vm.terminate();
                 return Err(io::Error::other("warm VM socket did not appear"));
             }
@@ -663,6 +670,7 @@ impl Pool {
                         found = Some(vm);
                         break;
                     }
+                    vm.reaped = true;
                     dead.push(vm);
                 }
                 found
@@ -953,6 +961,7 @@ pub fn serve(pool_dir: &Path, seed: &Path) -> io::Result<()> {
     let watched_files = vec![
         FileStamp::read_required(PathBuf::from(&machine.profile.kernel))?,
         FileStamp::read_required(PathBuf::from(&machine.profile.initrd))?,
+        FileStamp::read_required(seed.join("machine.json"))?,
         FileStamp::read_required(seed.join("workspace.ext4"))?,
         FileStamp::read_required(sandbox.clone())?,
         FileStamp::read_optional(seed.join("base.ext4"))?,
@@ -1021,6 +1030,7 @@ pub fn serve(pool_dir: &Path, seed: &Path) -> io::Result<()> {
                 if matches!(vm.child.try_wait(), Ok(None)) {
                     kept.push_back(vm);
                 } else {
+                    vm.reaped = true;
                     dead.push(vm);
                 }
             }
@@ -1065,8 +1075,13 @@ pub fn serve(pool_dir: &Path, seed: &Path) -> io::Result<()> {
         let _ = pool.changed.wait_timeout(st, Duration::from_millis(100)).unwrap();
     }
 
-    // Remove only pool-owned entries via our pinned dir_fd while still holding `lock_file`,
-    // then remove_dir only if the pathname still resolves to our pinned inode.
+    cleanup_pool_dir(handle, pool_dir);
+    Ok(())
+}
+
+/// Remove only pool-owned entries via the pinned `dir_fd` while still holding `lock_file`,
+/// then `remove_dir` only if `pool_dir` still resolves to the pinned inode.
+fn cleanup_pool_dir(handle: PoolDirHandle, pool_dir: &Path) {
     if let Ok(names) = list_dir_fd_names(handle.dir_fd.as_raw_fd()) {
         for name in names {
             if name.starts_with("v-") {
@@ -1083,7 +1098,6 @@ pub fn serve(pool_dir: &Path, seed: &Path) -> io::Result<()> {
     }
     drop(handle.lock_file);
     drop(handle.dir_fd);
-    Ok(())
 }
 
 pub fn stop(seed: &Path) -> io::Result<()> {
@@ -1150,19 +1164,15 @@ mod tests {
         let handle = acquire_pool_dir(&pool_dir).unwrap().expect("initial acquire");
         assert!(dir_fd_matches_path(handle.dev, handle.ino, &pool_dir));
 
-        // Simulate predecessor directory being unlinked/moved and replaced at the same path.
+        // Replace `pool_dir` with an *empty* new directory at the same path so a broken
+        // `dir_fd_matches_path` guard in `cleanup_pool_dir` would actually delete it.
         fs::rename(&pool_dir, &moved).unwrap();
         fs::DirBuilder::new().mode(0o700).create(&pool_dir).unwrap();
-        let sentinel = pool_dir.join("attacker-or-new.txt");
-        fs::write(&sentinel, b"untouched").unwrap();
 
-        assert!(!dir_fd_matches_path(handle.dev, handle.ino, &pool_dir));
-        // Shutdown path checks dir_fd_matches_path before remove_dir, leaving replacement intact.
-        if dir_fd_matches_path(handle.dev, handle.ino, &pool_dir) {
-            let _ = fs::remove_dir(&pool_dir);
-        }
-        assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
-        drop(handle);
+        cleanup_pool_dir(handle, &pool_dir);
+        assert!(pool_dir.exists(), "replacement pool_dir was deleted despite inode mismatch");
+        assert!(!moved.join(POOL_MARKER).exists(), "original pinned marker should be unlinked");
+        assert!(!moved.join("lock").exists(), "original pinned lock should be unlinked");
     }
 
     #[test]
@@ -1170,6 +1180,7 @@ mod tests {
         let tmp = private_tempdir();
         let pool_dir = tmp.path().join("lp-vmguard");
         let handle = acquire_pool_dir(&pool_dir).unwrap().expect("acquire");
+        let uid = unsafe { libc::geteuid() };
 
         // Unmarked v-* directory must not be deleted.
         let unmarked = pool_dir.join("v-foreign-1");
@@ -1180,20 +1191,29 @@ mod tests {
         reap_stale_vm_dir(handle.dir_fd.as_raw_fd(), "v-foreign-1", &pool_dir, &exe);
         assert_eq!(fs::read(&keep).unwrap(), b"stay");
 
-        // Marked v-* directory whose `pgid` is a symlink must not follow it, and a live
-        // unrelated process (self) must never match `pid_matches_vm_instance`.
+        // Verify `read_vm_pgid` accepts a regular `pgid` file and rejects a symlink directly
+        // (independent of `pid_matches_vm_instance`).
         let marked = pool_dir.join("v-dead-1");
         fs::DirBuilder::new().mode(0o700).create(&marked).unwrap();
         fs::write(marked.join(VM_MARKER), b"").unwrap();
+        fs::write(marked.join("pgid"), b"12345\n").unwrap();
+        {
+            let vm_fd = openat_dir_nofollow(handle.dir_fd.as_raw_fd(), c"v-dead-1").unwrap();
+            assert_eq!(read_vm_pgid(vm_fd.as_raw_fd(), uid), Some(12345));
+        }
+
+        fs::remove_file(marked.join("pgid")).unwrap();
         let target = tmp.path().join("pid-target");
-        fs::write(&target, format!("{}\n", std::process::id())).unwrap();
+        fs::write(&target, b"12345\n").unwrap();
         std::os::unix::fs::symlink(&target, marked.join("pgid")).unwrap();
-        assert!(!pid_matches_vm_instance(
-            std::process::id() as libc::pid_t,
-            &exe,
-            &marked.join("disk"),
-            &marked.join(VM_SOCK_NAME),
-        ));
+        {
+            let vm_fd = openat_dir_nofollow(handle.dir_fd.as_raw_fd(), c"v-dead-1").unwrap();
+            assert_eq!(
+                read_vm_pgid(vm_fd.as_raw_fd(), uid),
+                None,
+                "symlink pgid must not be followed"
+            );
+        }
         reap_stale_vm_dir(handle.dir_fd.as_raw_fd(), "v-dead-1", &pool_dir, &exe);
         assert!(!marked.exists(), "marked stale vm dir should be removed");
         assert!(target.exists(), "symlink target must remain untouched");

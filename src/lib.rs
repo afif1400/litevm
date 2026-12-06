@@ -83,7 +83,20 @@ pub struct WorkloadConfig {
 
 pub const ENABLE_JOBS: &[u8] = b"\0session-jobs-v1";
 pub const JOB_LOG_CAP: usize = 65536;
-pub const MAX_INPUT_PACK_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum workspace disk size supported by `Profile::validate` (16 GiB).
+pub const MAX_WORKSPACE_MIB: u32 = 16384;
+/// Guest-side runaway-append ceiling for `/workspace/input.pack`, matching `MAX_WORKSPACE_MIB`.
+pub const MAX_INPUT_PACK_BYTES: u64 = (MAX_WORKSPACE_MIB as u64) * 1024 * 1024;
+
+pub fn check_upload_size(current: u64, chunk: usize, limit: u64) -> io::Result<()> {
+    if current.saturating_add(chunk as u64) > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "input.pack exceeds size limit",
+        ));
+    }
+    Ok(())
+}
 #[cfg(target_os = "macos")]
 pub const MAX_UNIX_SOCK_PATH: usize = 103;
 #[cfg(not(target_os = "macos"))]
@@ -299,5 +312,15 @@ mod job_tests {
 
         std::fs::write(seed.join("machine.sha256"), "b".repeat(64)).unwrap();
         assert_ne!(pool_dir_for(&sandbox_a, &seed).unwrap(), dir1);
+    }
+
+    #[test]
+    fn input_pack_limit_covers_max_workspace_and_checks_bounds() {
+        assert_eq!(MAX_INPUT_PACK_BYTES, (MAX_WORKSPACE_MIB as u64) * 1024 * 1024);
+        assert!(MAX_INPUT_PACK_BYTES >= 4096 * 1024 * 1024);
+        assert!(check_upload_size(0, 100, 100).is_ok());
+        assert!(check_upload_size(60, 40, 100).is_ok());
+        assert!(check_upload_size(60, 41, 100).is_err());
+        assert!(check_upload_size(u64::MAX, 1, 100).is_err());
     }
 }

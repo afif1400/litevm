@@ -205,13 +205,7 @@ mod linux {
                             "input.pack is not a regular file",
                         ));
                     }
-                    let new_len = meta.len().saturating_add(data.len() as u64);
-                    if new_len > litevm::MAX_INPUT_PACK_BYTES {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "input.pack exceeds size limit",
-                        ));
-                    }
+                    litevm::check_upload_size(meta.len(), data.len(), litevm::MAX_INPUT_PACK_BYTES)?;
                     let (uid, gid) = match File::open(session_path()) {
                         Ok(sf) => {
                             let cfg: litevm::WorkloadConfig = serde_json::from_reader(sf)?;

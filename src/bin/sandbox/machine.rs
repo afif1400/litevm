@@ -125,7 +125,7 @@ impl Profile {
         if !matches!(self.backend.as_str(), "vz" | "libkrun")
             || !(1..=2).contains(&self.cpus)
             || !(256..=4096).contains(&self.memory_mib)
-            || !(64..=16384).contains(&self.workspace_mib)
+            || !(64..=litevm::MAX_WORKSPACE_MIB).contains(&self.workspace_mib)
             || self.image_disk_sha256.as_ref().is_some_and(|hash| {
                 self.image_disk.is_none()
                     || hash.len() != 64
