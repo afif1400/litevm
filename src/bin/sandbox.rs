@@ -31,6 +31,10 @@ fn ephemeral() -> bool {
     env::var_os("LITEVM_EPHEMERAL").as_deref() == Some(std::ffi::OsStr::new("1"))
 }
 
+fn pool_owned() -> bool {
+    env::var_os("LITEVM_POOL_OWNED").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 fn serve(
     sock: &Path,
     kernel: &str,
@@ -68,6 +72,26 @@ fn serve(
     let boot_message = config.as_deref().map(|data| (hello, data));
     let listener = UnixListener::bind(sock)?;
     let cleanup = SocketPath(sock.to_owned());
+    // When owned by a warm pool daemon, stdin is an ownership pipe. Losing the daemon
+    // (including SIGKILL) immediately tears down this VM process group and removes sockets.
+    if pool_owned() && startup == Startup::Direct {
+        let sock_copy = sock.to_owned();
+        let vsock_copy = sock.with_file_name(format!("{}.vsock", sock.file_name().unwrap().to_string_lossy()));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 16];
+            while let Ok(n) = io::stdin().read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+            }
+            let _ = fs::remove_file(&sock_copy);
+            let _ = fs::remove_file(&vsock_copy);
+            unsafe {
+                libc::killpg(0, libc::SIGKILL);
+            }
+            std::process::exit(0);
+        });
+    }
     if startup == Startup::Pool {
         use std::os::fd::AsFd;
         let stream = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
@@ -273,8 +297,12 @@ fn relay(
             notification?;
         }
     }
+    let check_peer = pool_owned() && !notify_ready;
     for stream in listener.incoming() {
         let mut client = stream?;
+        if check_peer && !litevm::peer_is_self(&client) {
+            continue;
+        }
         let Ok(request) = read_frame(&mut client) else {
             continue;
         };

@@ -1121,13 +1121,18 @@ fn git_executable() -> &'static OsStr {
             if first_on_path.as_deref() == Some(Path::new("/usr/bin/git")) {
                 let mut candidates = Vec::new();
                 if let Some(dev) = env::var_os("DEVELOPER_DIR") {
-                    candidates.push(PathBuf::from(dev).join("usr/bin/git"));
+                    if !dev.is_empty() {
+                        candidates.push(PathBuf::from(dev).join("usr/bin/git"));
+                    }
+                }
+                if let Ok(selected) = fs::canonicalize("/var/db/xcode_select_link") {
+                    candidates.push(selected.join("usr/bin/git"));
                 }
                 candidates.push(PathBuf::from(
-                    "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+                    "/Library/Developer/CommandLineTools/usr/bin/git",
                 ));
                 candidates.push(PathBuf::from(
-                    "/Library/Developer/CommandLineTools/usr/bin/git",
+                    "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
                 ));
                 for cand in candidates {
                     if cand.is_file()
@@ -1260,50 +1265,16 @@ fn resolve_commit_and_tree(repo: &Path, rev: &str) -> Result<(String, String), C
     Ok((commit, tree))
 }
 
-fn source_objects_dir(repo: &Path) -> Option<PathBuf> {
-    let dot_git_obj = repo.join(".git/objects");
-    if dot_git_obj.is_dir() {
-        return fs::canonicalize(dot_git_obj).ok();
-    }
-    let bare_obj = repo.join("objects");
-    if bare_obj.is_dir() && repo.join("HEAD").is_file() {
-        return fs::canonicalize(bare_obj).ok();
-    }
-    None
-}
-
-fn prepare_review_repo(
-    source_repo: &Path,
-    review: &Path,
-    pack: &Path,
-    tree: &str,
-) -> Result<(), CliExit> {
-    if let Some(objects_dir) = source_objects_dir(source_repo) {
-        if let Some(obj_str) = objects_dir.to_str() {
-            if !obj_str.contains('\n') {
-                // Minimal bare Git dir with read-only alternates: zero writes to source_repo,
-                // skips both `git init` and `git index-pack`.
-                fs::create_dir_all(review.join("objects/info"))?;
-                fs::create_dir_all(review.join("refs"))?;
-                fs::write(review.join("HEAD"), b"ref: refs/heads/main\n")?;
-                fs::write(
-                    review.join("config"),
-                    b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
-                )?;
-                fs::write(
-                    review.join("objects/info/alternates"),
-                    format!("{obj_str}\n").as_bytes(),
-                )?;
-                local_git(review, &["read-tree", tree], None, false)?;
-                return Ok(());
-            }
-        }
-    }
-    local_git(
-        review,
-        &["init", "-q", "--template=", "--object-format=sha1"],
-        None,
-        false,
+fn prepare_review_repo(review: &Path, pack: &Path, tree: &str) -> Result<(), CliExit> {
+    // Minimal bare SHA-1 Git directory populated strictly from the snapshotted tree pack.
+    // Skips `git init` while keeping the object database isolated from other branches or
+    // unreachable blobs in the source repository.
+    fs::create_dir_all(review.join("objects/pack"))?;
+    fs::create_dir_all(review.join("refs"))?;
+    fs::write(review.join("HEAD"), b"ref: refs/heads/main\n")?;
+    fs::write(
+        review.join("config"),
+        b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
     )?;
     local_git_from_file(review, &["index-pack", "--stdin"], pack)?;
     local_git(review, &["read-tree", tree], None, false)?;
@@ -1467,14 +1438,25 @@ fn connect_unix(sock: &Path) -> Result<UnixStream, CliExit> {
     loop {
         check_interrupted()?;
         match UnixStream::connect(sock) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                if !litevm::peer_is_self(&stream) {
+                    return Err(CliExit::Error("sandbox socket peer UID mismatch".into()));
+                }
+                return Ok(stream);
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(map_rpc_err(e)),
         }
     }
 }
 
+fn connect_session(session: &VmSession, sock: &Path) -> Result<UnixStream, CliExit> {
+    session.check_alive()?;
+    connect_unix(sock)
+}
+
 fn guest_exec(
+    session: &VmSession,
     sock: &Path,
     script: &str,
     params: &[&str],
@@ -1490,20 +1472,36 @@ fn guest_exec(
         cmd.push(p.to_owned());
     }
 
-    let mut client = connect_unix(sock)?;
+    let mut client = connect_session(session, sock)?;
     let mut rpc = DeadlineIo::new(&mut client, HELPER_TIMEOUT, HELPER_TIMEOUT, "sandbox")
         .map_err(map_rpc_err)?;
     write_frame(&mut rpc, &args_blob(&cmd)).map_err(map_rpc_err)?;
 
-    let status = read_number(&mut rpc).map_err(map_rpc_err)?;
-    let out = read_frame(&mut rpc).map_err(map_rpc_err)?;
-    let err = read_frame(&mut rpc).map_err(map_rpc_err)?;
+    let status = read_number(&mut rpc).map_err(|e| {
+        if let Err(lease_err) = session.check_alive() {
+            return lease_err;
+        }
+        map_rpc_err(e)
+    })?;
+    let out = read_frame(&mut rpc).map_err(|e| {
+        if let Err(lease_err) = session.check_alive() {
+            return lease_err;
+        }
+        map_rpc_err(e)
+    })?;
+    let err = read_frame(&mut rpc).map_err(|e| {
+        if let Err(lease_err) = session.check_alive() {
+            return lease_err;
+        }
+        map_rpc_err(e)
+    })?;
     if !err.is_empty() {
         let mut stderr = io::stderr().lock();
         let _ = stderr.write_all(&err);
         let _ = stderr.flush();
     }
     check_interrupted()?;
+    session.check_alive()?;
     if status != 0 {
         return Err(CliExit::Error(format!(
             "sandbox failed with exit code {status}"
@@ -1517,6 +1515,7 @@ fn guest_exec(
 }
 
 fn guest_exec_timeout(
+    session: &VmSession,
     sock: &Path,
     timeout_ms: &str,
     launch: &str,
@@ -1535,16 +1534,31 @@ fn guest_exec_timeout(
     let mut request = DEADLINE_PREFIX.to_vec();
     request.extend(args_blob(&cmd));
 
-    let mut client = connect_unix(sock)?;
+    let mut client = connect_session(session, sock)?;
     let mut rpc = DeadlineIo::new(&mut client, host_timeout, HELPER_TIMEOUT, "sandbox")
         .map_err(map_rpc_err)?;
     write_frame(&mut rpc, &request).map_err(map_rpc_err)?;
     let mut stderr = io::stderr().lock();
     loop {
         check_interrupted()?;
-        let status = read_number(&mut rpc).map_err(map_rpc_err)?;
-        let out = read_frame(&mut rpc).map_err(map_rpc_err)?;
-        let err = read_frame(&mut rpc).map_err(map_rpc_err)?;
+        let status = read_number(&mut rpc).map_err(|e| {
+            if let Err(lease_err) = session.check_alive() {
+                return lease_err;
+            }
+            map_rpc_err(e)
+        })?;
+        let out = read_frame(&mut rpc).map_err(|e| {
+            if let Err(lease_err) = session.check_alive() {
+                return lease_err;
+            }
+            map_rpc_err(e)
+        })?;
+        let err = read_frame(&mut rpc).map_err(|e| {
+            if let Err(lease_err) = session.check_alive() {
+                return lease_err;
+            }
+            map_rpc_err(e)
+        })?;
         if !out.is_empty() {
             let _ = stderr.write_all(&out);
         }
@@ -1554,6 +1568,7 @@ fn guest_exec_timeout(
         let _ = stderr.flush();
         if status != MORE_OUTPUT {
             check_interrupted()?;
+            session.check_alive()?;
             return Ok(status as i32);
         }
     }
@@ -1639,6 +1654,56 @@ struct PoolLease {
     released: bool,
 }
 
+impl PoolLease {
+    fn check_alive(&self) -> Result<(), CliExit> {
+        use std::os::fd::AsRawFd;
+        let fd = self.conn.as_raw_fd();
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+            if rc < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(CliExit::Error("warm VM lease lost".into()));
+            }
+            if rc == 0 {
+                return Ok(());
+            }
+            if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+                return Err(CliExit::Error("warm VM lease lost".into()));
+            }
+            let mut byte = [0u8; 1];
+            let n = unsafe {
+                libc::recv(
+                    fd,
+                    byte.as_mut_ptr().cast(),
+                    1,
+                    libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                )
+            };
+            if n == 0 {
+                return Err(CliExit::Error("warm VM lease lost".into()));
+            }
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    return Ok(());
+                }
+                return Err(CliExit::Error("warm VM lease lost".into()));
+            }
+            return Err(CliExit::Error("warm VM lease lost".into()));
+        }
+    }
+}
+
 impl Drop for PoolLease {
     fn drop(&mut self) {
         if !self.released {
@@ -1664,6 +1729,13 @@ impl VmSession {
             VmSession::Pooled(lease) => &lease.sock,
         }
     }
+
+    fn check_alive(&self) -> Result<(), CliExit> {
+        match self {
+            VmSession::Cold(_) => Ok(()),
+            VmSession::Pooled(lease) => lease.check_alive(),
+        }
+    }
 }
 
 fn spawn_pool_daemon(sandbox: &Path, pool_dir: &Path, seed: &Path) {
@@ -1686,13 +1758,51 @@ fn spawn_pool_daemon(sandbox: &Path, pool_dir: &Path, seed: &Path) {
     let _ = cmd.spawn();
 }
 
+fn validate_claimed_vm_sock(pool_dir: &Path, vm_sock: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    if !vm_sock.is_absolute()
+        || vm_sock.file_name() != Some(OsStr::new("socket"))
+        || vm_sock
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    let Some(vm_dir) = vm_sock.parent() else {
+        return false;
+    };
+    if vm_dir.parent() != Some(pool_dir) {
+        return false;
+    }
+    let Some(vm_name) = vm_dir.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    if !vm_name.starts_with("vm-") || vm_name.len() <= 3 {
+        return false;
+    }
+    let uid = unsafe { libc::geteuid() };
+    let Ok(dir_meta) = fs::symlink_metadata(vm_dir) else {
+        return false;
+    };
+    if !dir_meta.is_dir()
+        || dir_meta.uid() != uid
+        || (dir_meta.permissions().mode() & 0o077) != 0
+    {
+        return false;
+    }
+    let Ok(sock_meta) = fs::symlink_metadata(vm_sock) else {
+        return false;
+    };
+    sock_meta.file_type().is_socket() && sock_meta.uid() == uid
+}
+
 fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<PoolLease> {
     if env::var_os("LITEVM_POOL").as_deref() == Some(OsStr::new("0")) {
         return None;
     }
     let pool_dir = litevm::pool_dir_for(sandbox, seed)?;
     if let Ok(meta) = fs::symlink_metadata(&pool_dir) {
-        let uid = unsafe { libc::getuid() };
+        let uid = unsafe { libc::geteuid() };
         if !meta.is_dir() || meta.uid() != uid || (meta.permissions().mode() & 0o077) != 0 {
             return None;
         }
@@ -1705,6 +1815,9 @@ fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<Po
             return None;
         }
     };
+    if !litevm::peer_is_self(&conn) {
+        return None;
+    }
     let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = conn.set_write_timeout(Some(Duration::from_millis(500)));
     if write_frame(&mut conn, b"claim").is_err() {
@@ -1716,7 +1829,7 @@ fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<Po
     let rest = reply.strip_prefix(b"ok\0")?;
     let sock_str = std::str::from_utf8(rest).ok()?;
     let vm_sock = PathBuf::from(sock_str);
-    if !vm_sock.exists() {
+    if !validate_claimed_vm_sock(&pool_dir, &vm_sock) {
         return None;
     }
     // Expose `work/socket` as a symlink so lifecycle/signal probes observe it consistently.
@@ -1728,7 +1841,7 @@ fn try_claim_warm_vm(sandbox: &Path, seed: &Path, work_sock: &Path) -> Option<Po
     })
 }
 
-fn upload_pack_raw(sock: &Path, pack: &Path) -> Result<bool, CliExit> {
+fn upload_pack_raw(session: &VmSession, sock: &Path, pack: &Path) -> Result<bool, CliExit> {
     let mut file = File::open(pack)?;
     let max_payload = RAW_UPLOAD_CHUNK_BYTES.min(LIMIT - UPLOAD_PREFIX.len());
     let mut buf = vec![0u8; max_payload];
@@ -1742,14 +1855,30 @@ fn upload_pack_raw(sock: &Path, pack: &Path) -> Result<bool, CliExit> {
         frame.clear();
         frame.extend_from_slice(UPLOAD_PREFIX);
         frame.extend_from_slice(&buf[..n]);
-        let mut client = connect_unix(sock)?;
+        let mut client = connect_session(session, sock)?;
         let mut rpc = DeadlineIo::new(&mut client, HELPER_TIMEOUT, HELPER_TIMEOUT, "sandbox")
             .map_err(map_rpc_err)?;
         write_frame(&mut rpc, &frame).map_err(map_rpc_err)?;
-        let status = read_number(&mut rpc).map_err(map_rpc_err)?;
-        let _out = read_frame(&mut rpc).map_err(map_rpc_err)?;
-        let _err = read_frame(&mut rpc).map_err(map_rpc_err)?;
+        let status = read_number(&mut rpc).map_err(|e| {
+            if let Err(lease_err) = session.check_alive() {
+                return lease_err;
+            }
+            map_rpc_err(e)
+        })?;
+        let _out = read_frame(&mut rpc).map_err(|e| {
+            if let Err(lease_err) = session.check_alive() {
+                return lease_err;
+            }
+            map_rpc_err(e)
+        })?;
+        let _err = read_frame(&mut rpc).map_err(|e| {
+            if let Err(lease_err) = session.check_alive() {
+                return lease_err;
+            }
+            map_rpc_err(e)
+        })?;
         check_interrupted()?;
+        session.check_alive()?;
         if status != 0 {
             return Ok(false);
         }
@@ -1757,12 +1886,13 @@ fn upload_pack_raw(sock: &Path, pack: &Path) -> Result<bool, CliExit> {
     Ok(true)
 }
 
-fn setup_guest_repo(sock: &Path, pack: &Path, tree: &str) -> Result<(), CliExit> {
+fn setup_guest_repo(session: &VmSession, sock: &Path, pack: &Path, tree: &str) -> Result<(), CliExit> {
     let pack_len = fs::metadata(pack)?.len() as usize;
     if pack_len <= UPLOAD_CHUNK_BYTES {
         let data = fs::read(pack)?;
         let encoded = base64_encode(&data);
         return guest_exec(
+            session,
             sock,
             "mkdir repo; cd repo; \
              git -c core.fsync=none init -q --template= --object-format=sha1; \
@@ -1777,11 +1907,12 @@ fn setup_guest_repo(sock: &Path, pack: &Path, tree: &str) -> Result<(), CliExit>
         )
         .map(|_| ());
     }
-    if !upload_pack_raw(sock, pack)? {
-        guest_exec(sock, ": > input.pack", &[], false)?;
-        upload_pack(sock, "input.pack", pack)?;
+    if !upload_pack_raw(session, sock, pack)? {
+        guest_exec(session, sock, ": > input.pack", &[], false)?;
+        upload_pack(session, sock, "input.pack", pack)?;
     }
     guest_exec(
+        session,
         sock,
         "mkdir repo; cd repo; \
          git -c core.fsync=none init -q --template= --object-format=sha1; \
@@ -1796,7 +1927,7 @@ fn setup_guest_repo(sock: &Path, pack: &Path, tree: &str) -> Result<(), CliExit>
     Ok(())
 }
 
-fn upload_pack(sock: &Path, dest: &str, pack: &Path) -> Result<(), CliExit> {
+fn upload_pack(session: &VmSession, sock: &Path, dest: &str, pack: &Path) -> Result<(), CliExit> {
     let mut file = File::open(pack)?;
     let mut buf = vec![0u8; UPLOAD_CHUNK_BYTES];
     loop {
@@ -1807,6 +1938,7 @@ fn upload_pack(sock: &Path, dest: &str, pack: &Path) -> Result<(), CliExit> {
         }
         let encoded = base64_encode(&buf[..n]);
         guest_exec(
+            session,
             sock,
             "printf %s \"$1\" | base64 -d >> \"$2\"",
             &[&encoded, dest],
@@ -2011,12 +2143,11 @@ fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::V
             };
 
             // Prepare the isolated host review repo in parallel with VM boot and guest execution.
-            let source_repo = opts.repo.as_path();
             let review_dir = review.as_path();
             let pack_file = pack.as_path();
             let review_tree = tree.clone();
             let review_handle = scope.spawn(move || -> Result<(), CliExit> {
-                prepare_review_repo(source_repo, review_dir, pack_file, &review_tree)
+                prepare_review_repo(review_dir, pack_file, &review_tree)
             });
 
             let machine = vm_handle
@@ -2024,13 +2155,19 @@ fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::V
                 .map_err(|_| CliExit::Error("vm start thread panicked".into()))??;
             let vm_sock = machine.sock(&sock).to_path_buf();
 
-            setup_guest_repo(&vm_sock, &pack, &tree)?;
+            setup_guest_repo(&machine, &vm_sock, &pack, &tree)?;
 
             let launch = "cd /workspace/repo; export PATH=/opt/go/bin:$PATH; exec \"$@\"";
             let timeout_ms = (opts.timeout * 1000).to_string();
             let host_timeout = Duration::from_secs(opts.timeout as u64 + 20);
-            let status =
-                guest_exec_timeout(&vm_sock, &timeout_ms, launch, &opts.command, host_timeout)?;
+            let status = guest_exec_timeout(
+                &machine,
+                &vm_sock,
+                &timeout_ms,
+                launch,
+                &opts.command,
+                host_timeout,
+            )?;
             if status != 0 {
                 drop(machine);
                 let _ = review_handle.join();
@@ -2038,6 +2175,7 @@ fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::V
             }
 
             let expected_raw = guest_exec(
+                &machine,
                 &vm_sock,
                 "cd repo; git -c core.fsync=none add -A -- .; git -c core.fsync=none write-tree",
                 &[],
@@ -2048,11 +2186,13 @@ fn run_job(layout: &Layout, opts: &RunOpts) -> Result<(i32, Option<serde_json::V
                 .trim()
                 .to_owned();
             let patch_bytes = guest_exec(
+                &machine,
                 &vm_sock,
                 "cd repo; git diff --cached --no-ext-diff --no-textconv --binary --full-index --no-renames \"$1\" --",
                 &[&tree],
                 true,
             )?;
+            machine.check_alive()?;
 
             // Kill the disposable VM in parallel with host-side patch verification.
             let teardown = scope.spawn(move || drop(machine));
@@ -2629,6 +2769,142 @@ mod tests {
         // 7. Patch targeting .git/config is rejected by git apply.
         let dotgit = b"diff --git a/.git/config b/.git/config\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n";
         assert!(verify_guest_patch(&mk_review("dotgit"), &edited_tree, dotgit).is_err());
+    }
+
+    #[test]
+    fn prepare_review_repo_isolates_from_other_branch_blobs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir(&src).unwrap();
+        local_git(
+            &src,
+            &["init", "-q", "--template=", "--object-format=sha1"],
+            None,
+            false,
+        )
+        .unwrap();
+        fs::write(src.join("a.bin"), b"\x00\x01base\n").unwrap();
+        local_git(&src, &["add", "."], None, false).unwrap();
+        local_git(
+            &src,
+            &["-c", "user.name=T", "-c", "user.email=t@local", "commit", "-qm", "base"],
+            None,
+            false,
+        )
+        .unwrap();
+        let base_tree = String::from_utf8(
+            local_git(&src, &["rev-parse", "HEAD^{tree}"], None, true).unwrap(),
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let base_blob = String::from_utf8(
+            local_git(&src, &["rev-parse", "HEAD:a.bin"], None, true).unwrap(),
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+
+        // Commit a secret binary blob on another branch that must never be reachable in review.
+        local_git(&src, &["checkout", "-qb", "secret"], None, false).unwrap();
+        fs::write(src.join("a.bin"), b"\x00\x01TOPSECRET\n").unwrap();
+        local_git(&src, &["add", "."], None, false).unwrap();
+        local_git(
+            &src,
+            &["-c", "user.name=T", "-c", "user.email=t@local", "commit", "-qm", "secret"],
+            None,
+            false,
+        )
+        .unwrap();
+        let secret_blob = String::from_utf8(
+            local_git(&src, &["rev-parse", "secret:a.bin"], None, true).unwrap(),
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let secret_tree = String::from_utf8(
+            local_git(&src, &["rev-parse", "secret^{tree}"], None, true).unwrap(),
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+
+        // Pack only the base tree (same pack sent to the guest).
+        let pack = tmp.path().join("tree.pack");
+        local_git_to_file(
+            &src,
+            &["pack-objects", "--revs", "--stdout"],
+            Some(format!("{base_tree}\n").as_bytes()),
+            &pack,
+        )
+        .unwrap();
+
+        let mk_isolated_review = |name: &str| {
+            let dir = tmp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            prepare_review_repo(&dir, &pack, &base_tree).unwrap();
+            dir
+        };
+
+        // 1. Review repo has no alternates and cannot see the secret branch's blob.
+        let rev_check = mk_isolated_review("rev-check");
+        assert!(!rev_check.join("objects/info/alternates").exists());
+        assert!(local_git(&rev_check, &["cat-file", "-e", &secret_blob], None, false).is_err());
+
+        // 2. Forged binary patch header pointing at secret_blob with fake payload must be rejected.
+        let forged_literal = format!(
+            "diff --git a/a.bin b/a.bin\n\
+             index {base_blob}..{secret_blob} 100644\n\
+             GIT binary patch\n\
+             literal 0\n\
+             HcmV?d00001\n\
+             \n\
+             literal 0\n\
+             HcmV?d00001\n\n"
+        );
+        assert!(verify_guest_patch(
+            &mk_isolated_review("rev-forged-lit"),
+            &secret_tree,
+            forged_literal.as_bytes()
+        )
+        .is_err());
+
+        // 3. Forged header-only binary diff referencing secret_blob must be rejected.
+        let forged_header = format!(
+            "diff --git a/a.bin b/a.bin\n\
+             index {base_blob}..{secret_blob} 100644\n\
+             Binary files a/a.bin and b/a.bin differ\n"
+        );
+        assert!(verify_guest_patch(
+            &mk_isolated_review("rev-forged-hdr"),
+            &secret_tree,
+            forged_header.as_bytes()
+        )
+        .is_err());
+
+        // 4. An honest full binary diff still verifies cleanly in the isolated review repo.
+        let honest_patch = local_git(
+            &src,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--binary",
+                "--full-index",
+                "--no-renames",
+                &base_tree,
+                &secret_tree,
+                "--",
+            ],
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            verify_guest_patch(&mk_isolated_review("rev-honest"), &secret_tree, &honest_patch)
+                .unwrap(),
+            secret_tree
+        );
     }
 
     #[test]

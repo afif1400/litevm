@@ -190,11 +190,29 @@ mod linux {
             jobs.reap()?;
             if let Some(data) = blob.strip_prefix(UPLOAD_PREFIX) {
                 let res = (|| -> io::Result<()> {
-                    use std::os::unix::fs::{chown, OpenOptionsExt};
+                    use std::os::fd::AsRawFd;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    const MAX_INPUT_PACK_BYTES: u64 = 512 * 1024 * 1024;
                     let mut opts = std::fs::OpenOptions::new();
-                    opts.create(true).append(true).mode(0o600);
+                    opts.create(true)
+                        .append(true)
+                        .mode(0o600)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
                     let mut f = opts.open("/workspace/input.pack")?;
-                    f.write_all(data)?;
+                    let meta = f.metadata()?;
+                    if !meta.file_type().is_file() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "input.pack is not a regular file",
+                        ));
+                    }
+                    let new_len = meta.len().saturating_add(data.len() as u64);
+                    if new_len > MAX_INPUT_PACK_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "input.pack exceeds size limit",
+                        ));
+                    }
                     let (uid, gid) = match File::open(session_path()) {
                         Ok(sf) => {
                             let cfg: litevm::WorkloadConfig = serde_json::from_reader(sf)?;
@@ -203,7 +221,10 @@ mod linux {
                         Err(e) if e.kind() == io::ErrorKind::NotFound => (1000, 1000),
                         Err(e) => return Err(e),
                     };
-                    chown("/workspace/input.pack", Some(uid), Some(gid))?;
+                    if unsafe { libc::fchown(f.as_raw_fd(), uid, gid) } != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    f.write_all(data)?;
                     Ok(())
                 })();
                 match res {

@@ -84,8 +84,9 @@ pub struct WorkloadConfig {
 pub const ENABLE_JOBS: &[u8] = b"\0session-jobs-v1";
 pub const JOB_LOG_CAP: usize = 65536;
 
-/// Compute the deterministic private `/tmp/litevm-pool-<hex>` directory for a `(sandbox, seed)` pair.
-/// Keyed by canonical paths plus `seed/machine.sha256` so rebuilt seeds or mock helpers never collide.
+/// Compute the deterministic private `/tmp/litevm-pool-<uid>-<hex>` directory for a `(sandbox, seed)` pair.
+/// Keyed by effective UID, canonical paths, and `seed/machine.sha256` so different local users,
+/// rebuilt seeds, or mock helpers never collide.
 pub fn pool_dir_for(sandbox: &std::path::Path, seed: &std::path::Path) -> Option<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
     let seed_sha = std::fs::read(seed.join("machine.sha256")).ok()?;
@@ -94,14 +95,44 @@ pub fn pool_dir_for(sandbox: &std::path::Path, seed: &std::path::Path) -> Option
     }
     let canon_sandbox = std::fs::canonicalize(sandbox).ok()?;
     let canon_seed = std::fs::canonicalize(seed).ok()?;
+    let uid = unsafe { libc::geteuid() };
     let mut h = Sha256::new();
+    h.update(uid.to_be_bytes());
     h.update(canon_sandbox.as_os_str().as_encoded_bytes());
     h.update(b"\0");
     h.update(canon_seed.as_os_str().as_encoded_bytes());
     h.update(b"\0");
     h.update(&seed_sha);
     let digest = format!("{:x}", h.finalize());
-    Some(std::path::PathBuf::from(format!("/tmp/litevm-pool-{}", &digest[..16])))
+    Some(std::path::PathBuf::from(format!("/tmp/litevm-pool-{uid}-{}", &digest[..12])))
+}
+
+/// Verify via kernel peer credentials that a connected Unix stream peer runs as our effective UID.
+#[cfg(target_os = "macos")]
+pub fn peer_is_self(stream: &std::os::unix::net::UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut euid: libc::uid_t = 0;
+    let mut egid: libc::gid_t = 0;
+    unsafe {
+        libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) == 0 && euid == libc::geteuid()
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn peer_is_self(stream: &std::os::unix::net::UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        ) == 0
+    };
+    ok && cred.uid == unsafe { libc::geteuid() }
 }
 
 #[derive(serde::Deserialize)]
@@ -174,7 +205,8 @@ mod job_tests {
 
         std::fs::write(seed.join("machine.sha256"), "a".repeat(64)).unwrap();
         let dir1 = pool_dir_for(&sandbox_a, &seed).unwrap();
-        assert!(dir1.to_str().unwrap().starts_with("/tmp/litevm-pool-"));
+        let uid = unsafe { libc::geteuid() };
+        assert!(dir1.to_str().unwrap().starts_with(&format!("/tmp/litevm-pool-{uid}-")));
         assert_eq!(pool_dir_for(&sandbox_a, &seed).unwrap(), dir1);
         assert_ne!(pool_dir_for(&sandbox_b, &seed).unwrap(), dir1);
 
