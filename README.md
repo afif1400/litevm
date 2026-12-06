@@ -42,7 +42,7 @@ Your working tree is not touched. Apply the patch yourself once you have read it
 
 ## Disposable
 
-Every `run` boots a fresh VM, copies in the files of one commit, runs your command and throws the VM away. Nothing carries over between jobs, and jobs can run side by side.
+Every `run` gets a fresh VM, copies in the files of one commit, runs your command and throws the VM away. Nothing carries over between jobs, and jobs can run side by side.
 
 ```sh
 litevm run --repo . --rev v1.2.0 --patch /tmp/fix.patch --timeout 300 -- go test ./...
@@ -88,7 +88,9 @@ Each VM runs on [Hypervisor.framework](https://developer.apple.com/documentation
 
 The host packs the files of your commit with Git and sends them to a small agent inside the guest. The writable disk is a copy-on-write clone of a prepared seed, so starting a job copies no image data. Memory the guest frees goes back to macOS while the VM runs.
 
-Defaults: 1 vCPU, 1 GiB of RAM and a 4 GiB workspace per VM. On one Apple Silicon Mac, a one-file job took 0.36 to 0.38 s from launch to verified patch ([pilot record](release/evidence/alpha.2-rc1.md)).
+The first `litevm run` starts a background process that keeps up to three booted VMs ready, and later runs take one instead of booting. Each VM still serves one job and is then destroyed. The process is private to your user account. It exits after 30 seconds without a job, or when the seed or the runtime files change. Set `LITEVM_POOL=0` to boot a VM for every run instead. `LITEVM_POOL_SIZE` (1 to 8) and `LITEVM_POOL_IDLE_SECS` (1 to 3600) change the defaults and are read when the process starts.
+
+Defaults: 1 vCPU, 1 GiB of RAM and a 4 GiB workspace per VM. On one Apple Silicon Mac, a one-file job took 0.121 s from launch to verified patch when it booted its own VM and 0.046 s when a ready VM was waiting (median of 20 runs each, [measurements](https://github.com/afif1400/litevm/pull/6)).
 
 ## Limits
 
