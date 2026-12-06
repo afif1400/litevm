@@ -1,0 +1,10 @@
+date: 2026-12-05T20:02:10Z
+chip: Apple M4 Pro, 14 cores
+ram: 48 GiB
+macos: 27.2 (26B5101f)
+litevm: 81ad71a
+smolvm: smolvm 1.39.4
+hyperfine: hyperfine 2.0.0
+guest rootfs sha256: a2ba81c674002006338543f7aff74ee5e1a4cb3d3fa54d05b69ae98fdcf3d2bd
+load before: { 5.72 5.46 9.80 }
+load after: { 8.62 6.70 9.37 }

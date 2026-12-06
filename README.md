@@ -90,7 +90,7 @@ The host packs the files of your commit with Git and sends them to a small agent
 
 The first `litevm run` starts a background process that keeps up to three booted VMs ready, and later runs take one instead of booting. Each VM still serves one job and is then destroyed. The process is private to your user account. It exits after 30 seconds without a job, or when the seed or the runtime files change. Set `LITEVM_POOL=0` to boot a VM for every run instead. `LITEVM_POOL_SIZE` (1 to 8) and `LITEVM_POOL_IDLE_SECS` (1 to 3600) change the defaults and are read when the process starts.
 
-Defaults: 1 vCPU, 1 GiB of RAM and a 4 GiB workspace per VM. On one Apple Silicon Mac, a one-file job took 0.121 s from launch to verified patch when it booted its own VM and 0.046 s when a ready VM was waiting (median of 20 runs each, [measurements](https://github.com/afif1400/litevm/pull/6)).
+Defaults: 1 vCPU, 1 GiB of RAM and a 4 GiB workspace per VM. On one Apple Silicon Mac, a one-file job took 0.121 s from launch to verified patch when it booted its own VM and 0.046 s when a ready VM was waiting (median of 20 runs each, [benchmark](BENCHMARK.md)).
 
 ## Limits
 
