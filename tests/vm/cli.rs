@@ -480,6 +480,24 @@ fn pool_status(sock: &Path) -> Option<String> {
     String::from_utf8(reply).ok()
 }
 
+fn pool_field(status: &str, key: &str) -> Option<u64> {
+    let prefix = format!("{key}=");
+    status
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix(&prefix)?.parse::<u64>().ok())
+}
+
+fn pool_daemon_pids_for(pool_dir: &Path) -> Vec<i32> {
+    let ps = run(Command::new("/bin/ps").args(["-axo", "pid=,command="]), secs(30));
+    assert!(ps.status.success(), "ps failed: {}", text(&ps.stderr));
+    let needle = s(pool_dir);
+    text(&ps.stdout)
+        .lines()
+        .filter(|l| l.contains("pool-serve") && l.contains(needle))
+        .filter_map(|l| l.split_whitespace().next()?.parse::<i32>().ok())
+        .collect()
+}
+
 #[test]
 fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
     let _vm = vm_lock();
@@ -529,19 +547,21 @@ fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
     assert!(json(&r1.stdout)["bytes"].as_u64().unwrap() > 0);
 
     let pool_sock = pool_dir.join("pool.sock");
-    let wait_idle = || {
+    let wait_idle = || -> String {
         let deadline = Instant::now() + secs(15);
         while Instant::now() < deadline {
             if let Some(st) = pool_status(&pool_sock) {
                 if st.contains("idle=1") && st.contains("active=0") {
-                    return;
+                    return st;
                 }
             }
             thread::sleep(Duration::from_millis(20));
         }
         panic!("warm pool did not reach idle=1: {:?}", pool_status(&pool_sock));
     };
-    wait_idle();
+    let status_before = wait_idle();
+    let claims_before = pool_field(&status_before, "claims").expect("claims field in status");
+    assert_eq!(claims_before, 0, "unexpected status before warm claim: {status_before}");
 
     // 3. Second run claims the pre-booted VM and must see a clean single-use workspace.
     let p2 = root.join("warm2.patch");
@@ -556,7 +576,13 @@ fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
     );
     assert_eq!(code(r2.status), 0, "{}", text(&r2.stderr));
     assert_eq!(json(&r2.stdout)["bytes"], 0);
-    wait_idle();
+    let status_after = wait_idle();
+    let claims_after = pool_field(&status_after, "claims").expect("claims field in status");
+    assert_eq!(
+        claims_after,
+        claims_before + 1,
+        "second run fell back to cold boot instead of claiming warm VM: {status_after}"
+    );
 
     // 4. Explicit pool-stop tears down idle VMs and removes the pool directory.
     let stop_out = run(Command::new(&sandbox_bin).args(["pool-stop", s(&seed_dir)]), secs(15));
@@ -596,4 +622,152 @@ fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
     }
     assert_eq!(machine_processes_for(&temp_pool_dir), Vec::<String>::new());
     no_new_guests(&before);
+}
+
+#[test]
+fn test_pool_daemon_sigkill_does_not_cross_jobs() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    let repo = root.join("repo");
+    make_fixture_repo(&repo);
+    let before = guests();
+    let sandbox_bin = release("sandbox");
+    let seed_dir = seed();
+
+    struct PoolStop(PathBuf, PathBuf);
+    impl Drop for PoolStop {
+        fn drop(&mut self) {
+            let _ = try_run(Command::new(&self.0).args(["pool-stop", s(&self.1)]), secs(10));
+        }
+    }
+    let _stop = PoolStop(sandbox_bin.clone(), seed_dir.clone());
+    let _ = run(Command::new(&sandbox_bin).args(["pool-stop", s(&seed_dir)]), secs(15));
+    let pool_dir = litevm::pool_dir_for(&sandbox_bin, &seed_dir).expect("valid seed pool dir");
+    let pool_sock = pool_dir.join("pool.sock");
+
+    // Warm up the pool to idle=1.
+    let warmup_patch = root.join("warmup.patch");
+    let warmup = run(
+        Command::new(cli())
+            .env("LITEVM_POOL_SIZE", "1")
+            .env("LITEVM_POOL_IDLE_SECS", "30")
+            .args(["run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&warmup_patch), "--", "true"]),
+        secs(60),
+    );
+    assert_eq!(code(warmup.status), 0, "{}", text(&warmup.stderr));
+    let deadline = Instant::now() + secs(15);
+    while Instant::now() < deadline {
+        if let Some(st) = pool_status(&pool_sock) {
+            if st.contains("idle=1") && st.contains("active=0") {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let daemon_pids = pool_daemon_pids_for(&pool_dir);
+    assert_eq!(daemon_pids.len(), 1, "expected one pool-serve daemon, found {daemon_pids:?}");
+    let daemon_pid = daemon_pids[0];
+
+    // Start job1 that claims the warm VM, announces start on stderr, then sleeps 3s before editing.
+    let p1 = root.join("job1.patch");
+    let mut job1 = Spawned(
+        Command::new(cli())
+            .env("LITEVM_POOL_SIZE", "1")
+            .env("LITEVM_POOL_IDLE_SECS", "30")
+            .args([
+                "run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&p1),
+                "--", "sh", "-ec", "echo JOB1_STARTED >&2; sleep 3; echo job1 > old.txt",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stderr = job1.0.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut buf = [0u8; 256];
+        let mut seen = String::new();
+        while let Ok(n) = stderr.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+            if seen.contains("JOB1_STARTED") {
+                let _ = tx.send(());
+                break;
+            }
+        }
+        let mut rest = Vec::new();
+        let _ = stderr.read_to_end(&mut rest);
+    });
+    rx.recv_timeout(secs(15)).expect("job1 did not start in warm VM");
+    let st_active = pool_status(&pool_sock).expect("pool status while job1 active");
+    assert_eq!(pool_field(&st_active, "claims"), Some(1), "job1 did not claim warm VM: {st_active}");
+
+    // SIGKILL the pool daemon while job1 is executing.
+    unsafe { libc::kill(daemon_pid, libc::SIGKILL) };
+
+    // Wait for the orphaned warm VM to die promptly via the stdin ownership watchdog.
+    let kill_deadline = Instant::now() + secs(5);
+    while Instant::now() < kill_deadline {
+        if machine_processes_for(&pool_dir).is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        machine_processes_for(&pool_dir),
+        Vec::<String>::new(),
+        "warm VM survived pool-serve SIGKILL"
+    );
+
+    // Run job2 immediately; it must start a fresh daemon / VM and succeed with its own patch.
+    let p2 = root.join("job2.patch");
+    let job2 = run(
+        Command::new(cli())
+            .env("LITEVM_POOL_SIZE", "1")
+            .env("LITEVM_POOL_IDLE_SECS", "30")
+            .args([
+                "run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&p2),
+                "--", "sh", "-ec", "echo job2 > old.txt",
+            ]),
+        secs(60),
+    );
+    assert_eq!(code(job2.status), 0, "{}", text(&job2.stderr));
+    let p2_text = fs::read_to_string(&p2).unwrap();
+    assert!(p2_text.contains("+job2"), "job2 patch missing expected edit: {p2_text}");
+    assert!(!p2_text.contains("job1"), "job2 patch contaminated by job1: {p2_text}");
+
+    // job1 must fail and never publish a patch.
+    let job1_code = job1.wait(secs(15));
+    let _ = reader.join();
+    assert_ne!(job1_code, 0, "job1 unexpectedly succeeded after pool daemon SIGKILL");
+    assert!(!p1.exists(), "job1 published a patch after losing its VM lease");
+
+    let stop_out = run(Command::new(&sandbox_bin).args(["pool-stop", s(&seed_dir)]), secs(15));
+    assert_eq!(code(stop_out.status), 0, "{}", text(&stop_out.stderr));
+    assert!(!pool_dir.exists());
+    assert_eq!(machine_processes_for(&pool_dir), Vec::<String>::new());
+    no_new_guests(&before);
+}
+
+#[test]
+fn test_pool_serve_refuses_foreign_directory_without_marker() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir();
+    let foreign = tmp.path().join("not-a-pool");
+    fs::create_dir(&foreign).unwrap();
+    fs::set_permissions(&foreign, fs::Permissions::from_mode(0o700)).unwrap();
+    let precious = foreign.join("precious.txt");
+    fs::write(&precious, b"do not delete").unwrap();
+
+    let out = run(
+        Command::new(release("sandbox")).args(["pool-serve", s(&foreign), s(&seed())]),
+        secs(10),
+    );
+    assert_ne!(code(out.status), 0, "pool-serve should refuse directory without marker");
+    assert!(foreign.exists(), "foreign directory was deleted");
+    assert_eq!(fs::read(&precious).unwrap(), b"do not delete");
 }
