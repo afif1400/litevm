@@ -468,3 +468,132 @@ fn test_interrupted_trial_stops_its_guest() {
     assert_eq!(machine_processes_for(&owned), Vec::<String>::new());
     no_new_guests(&before);
 }
+
+fn pool_status(sock: &Path) -> Option<String> {
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(sock).ok()?;
+    let timeout = Some(Duration::from_secs(2));
+    stream.set_read_timeout(timeout).ok()?;
+    stream.set_write_timeout(timeout).ok()?;
+    litevm::write_frame(&mut stream, b"status").ok()?;
+    let reply = litevm::read_frame(&mut stream).ok()?;
+    String::from_utf8(reply).ok()
+}
+
+#[test]
+fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    let repo = root.join("repo");
+    make_fixture_repo(&repo);
+    let before = guests();
+    let sandbox_bin = release("sandbox");
+    let seed_dir = seed();
+
+    struct PoolStop(PathBuf, PathBuf);
+    impl Drop for PoolStop {
+        fn drop(&mut self) {
+            let _ = try_run(Command::new(&self.0).args(["pool-stop", s(&self.1)]), secs(10));
+        }
+    }
+    let _stop = PoolStop(sandbox_bin.clone(), seed_dir.clone());
+    let _ = run(Command::new(&sandbox_bin).args(["pool-stop", s(&seed_dir)]), secs(15));
+    let pool_dir = litevm::pool_dir_for(&sandbox_bin, &seed_dir).expect("valid seed pool dir");
+    assert!(!pool_dir.exists());
+
+    // 1. LITEVM_POOL=0 stays cold and does not start a background pool.
+    let cold_patch = root.join("cold.patch");
+    let r = run(
+        Command::new(cli())
+            .env("LITEVM_POOL", "0")
+            .args(["run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&cold_patch), "--", "true"]),
+        secs(60),
+    );
+    assert_eq!(code(r.status), 0, "{}", text(&r.stderr));
+    assert!(!pool_dir.exists(), "LITEVM_POOL=0 should not create a pool");
+
+    // 2. Default run auto-starts the pool; wait until one warm VM is idle.
+    let p1 = root.join("warm1.patch");
+    let r1 = run(
+        Command::new(cli())
+            .env("LITEVM_POOL_SIZE", "1")
+            .env("LITEVM_POOL_IDLE_SECS", "15")
+            .args([
+                "run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&p1),
+                "--", "sh", "-ec", "echo leak > /workspace/leak-check; echo edit1 > old.txt",
+            ]),
+        secs(60),
+    );
+    assert_eq!(code(r1.status), 0, "{}", text(&r1.stderr));
+    assert!(json(&r1.stdout)["bytes"].as_u64().unwrap() > 0);
+
+    let pool_sock = pool_dir.join("pool.sock");
+    let wait_idle = || {
+        let deadline = Instant::now() + secs(15);
+        while Instant::now() < deadline {
+            if let Some(st) = pool_status(&pool_sock) {
+                if st.contains("idle=1") && st.contains("active=0") {
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("warm pool did not reach idle=1: {:?}", pool_status(&pool_sock));
+    };
+    wait_idle();
+
+    // 3. Second run claims the pre-booted VM and must see a clean single-use workspace.
+    let p2 = root.join("warm2.patch");
+    let r2 = run(
+        Command::new(cli())
+            .env("LITEVM_POOL_SIZE", "1")
+            .args([
+                "run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&p2),
+                "--", "sh", "-ec", "test ! -e /workspace/leak-check && test \"$(cat old.txt)\" = committed",
+            ]),
+        secs(60),
+    );
+    assert_eq!(code(r2.status), 0, "{}", text(&r2.stderr));
+    assert_eq!(json(&r2.stdout)["bytes"], 0);
+    wait_idle();
+
+    // 4. Explicit pool-stop tears down idle VMs and removes the pool directory.
+    let stop_out = run(Command::new(&sandbox_bin).args(["pool-stop", s(&seed_dir)]), secs(15));
+    assert_eq!(code(stop_out.status), 0, "{}", text(&stop_out.stderr));
+    assert!(!pool_dir.exists(), "pool directory remained after pool-stop");
+    assert_eq!(machine_processes_for(&pool_dir), Vec::<String>::new());
+
+    // 5. Removing a seed's machine.sha256 causes its pool daemon to auto-exit cleanly.
+    let temp_seed = root.join("temp-seed");
+    let prep = run(
+        Command::new(cli()).args(["prepare", "--images", s(&root_path("out/image")), "--seed", s(&temp_seed)]),
+        secs(120),
+    );
+    assert_eq!(code(prep.status), 0, "{}", text(&prep.stderr));
+    let temp_pool_dir = litevm::pool_dir_for(&sandbox_bin, &temp_seed).expect("temp seed pool dir");
+    let _temp_stop = PoolStop(sandbox_bin.clone(), temp_seed.clone());
+    let p3 = root.join("temp.patch");
+    let r3 = run(
+        Command::new(cli())
+            .env("LITEVM_POOL_SIZE", "1")
+            .env("LITEVM_POOL_IDLE_SECS", "30")
+            .args(["run", "--seed", s(&temp_seed), "--repo", s(&repo), "--patch", s(&p3), "--", "true"]),
+        secs(60),
+    );
+    assert_eq!(code(r3.status), 0, "{}", text(&r3.stderr));
+    let temp_sock = temp_pool_dir.join("pool.sock");
+    let deadline = Instant::now() + secs(15);
+    while pool_status(&temp_sock).is_none() {
+        assert!(Instant::now() < deadline, "temp pool did not start");
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::remove_file(temp_seed.join("machine.sha256")).unwrap();
+    let exit_deadline = Instant::now() + secs(10);
+    while temp_pool_dir.exists() {
+        assert!(Instant::now() < exit_deadline, "pool did not auto-exit after seed invalidation");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(machine_processes_for(&temp_pool_dir), Vec::<String>::new());
+    no_new_guests(&before);
+}
