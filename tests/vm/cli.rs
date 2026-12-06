@@ -480,6 +480,17 @@ fn pool_status(sock: &Path) -> Option<String> {
     String::from_utf8(reply).ok()
 }
 
+fn pool_shutdown(sock: &Path) -> bool {
+    use std::os::unix::net::UnixStream;
+    let Ok(mut stream) = UnixStream::connect(sock) else {
+        return false;
+    };
+    let timeout = Some(Duration::from_secs(5));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+    litevm::write_frame(&mut stream, b"shutdown").is_ok() && litevm::read_frame(&mut stream).is_ok()
+}
+
 fn pool_field(status: &str, key: &str) -> Option<u64> {
     let prefix = format!("{key}=");
     status
@@ -496,6 +507,27 @@ fn pool_daemon_pids_for(pool_dir: &Path) -> Vec<i32> {
         .filter(|l| l.contains("pool-serve") && l.contains(needle))
         .filter_map(|l| l.split_whitespace().next()?.parse::<i32>().ok())
         .collect()
+}
+
+/// Read one byte at a time from a piped child stream until `marker` appears, leaving any
+/// subsequent output unread in the OS pipe buffer so the child blocks on backpressure.
+fn read_until_marker(stream: &mut std::process::ChildStderr, marker: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let mut seen = String::new();
+    let mut byte = [0u8; 1];
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if !readable(stream, rem.min(Duration::from_millis(200))) {
+            continue;
+        }
+        let n = stream.read(&mut byte).unwrap();
+        assert!(n > 0, "pipe reached EOF before seeing {marker:?}; saw {seen:?}");
+        seen.push(byte[0] as char);
+        if seen.contains(marker) {
+            return;
+        }
+    }
+    panic!("timed out waiting for {marker:?}; saw {seen:?}");
 }
 
 #[test]
@@ -546,7 +578,7 @@ fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
     assert_eq!(code(r1.status), 0, "{}", text(&r1.stderr));
     assert!(json(&r1.stdout)["bytes"].as_u64().unwrap() > 0);
 
-    let pool_sock = pool_dir.join("pool.sock");
+    let pool_sock = pool_dir.join("p.sock");
     let wait_idle = || -> String {
         let deadline = Instant::now() + secs(15);
         while Instant::now() < deadline {
@@ -560,10 +592,11 @@ fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
         panic!("warm pool did not reach idle=1: {:?}", pool_status(&pool_sock));
     };
     let status_before = wait_idle();
-    let claims_before = pool_field(&status_before, "claims").expect("claims field in status");
-    assert_eq!(claims_before, 0, "unexpected status before warm claim: {status_before}");
+    let releases_before = pool_field(&status_before, "releases").expect("releases field in status");
+    assert_eq!(releases_before, 0, "unexpected status before warm claim: {status_before}");
 
-    // 3. Second run claims the pre-booted VM and must see a clean single-use workspace.
+    // 3. Second run claims the pre-booted VM, runs end-to-end on it (proved by explicit
+    // `release` incrementing `releases`), and must see a clean single-use workspace.
     let p2 = root.join("warm2.patch");
     let r2 = run(
         Command::new(cli())
@@ -577,11 +610,11 @@ fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
     assert_eq!(code(r2.status), 0, "{}", text(&r2.stderr));
     assert_eq!(json(&r2.stdout)["bytes"], 0);
     let status_after = wait_idle();
-    let claims_after = pool_field(&status_after, "claims").expect("claims field in status");
+    let releases_after = pool_field(&status_after, "releases").expect("releases field in status");
     assert_eq!(
-        claims_after,
-        claims_before + 1,
-        "second run fell back to cold boot instead of claiming warm VM: {status_after}"
+        releases_after,
+        releases_before + 1,
+        "second run did not complete on a pooled warm VM (no explicit release): {status_after}"
     );
 
     // 4. Explicit pool-stop tears down idle VMs and removes the pool directory.
@@ -608,7 +641,7 @@ fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
         secs(60),
     );
     assert_eq!(code(r3.status), 0, "{}", text(&r3.stderr));
-    let temp_sock = temp_pool_dir.join("pool.sock");
+    let temp_sock = temp_pool_dir.join("p.sock");
     let deadline = Instant::now() + secs(15);
     while pool_status(&temp_sock).is_none() {
         assert!(Instant::now() < deadline, "temp pool did not start");
@@ -626,6 +659,7 @@ fn test_warm_pool_single_use_isolation_cold_fallback_and_cleanup() {
 
 #[test]
 fn test_pool_daemon_sigkill_does_not_cross_jobs() {
+    use std::os::unix::process::CommandExt;
     let _vm = vm_lock();
     let tmp = tempdir();
     let root = tmp.path();
@@ -644,9 +678,22 @@ fn test_pool_daemon_sigkill_does_not_cross_jobs() {
     let _stop = PoolStop(sandbox_bin.clone(), seed_dir.clone());
     let _ = run(Command::new(&sandbox_bin).args(["pool-stop", s(&seed_dir)]), secs(15));
     let pool_dir = litevm::pool_dir_for(&sandbox_bin, &seed_dir).expect("valid seed pool dir");
-    let pool_sock = pool_dir.join("pool.sock");
+    let pool_sock = pool_dir.join("p.sock");
 
-    // Warm up the pool to idle=1.
+    let wait_idle = || -> String {
+        let deadline = Instant::now() + secs(15);
+        while Instant::now() < deadline {
+            if let Some(st) = pool_status(&pool_sock) {
+                if st.contains("idle=1") && st.contains("active=0") {
+                    return st;
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("pool did not reach idle=1: {:?}", pool_status(&pool_sock));
+    };
+
+    // 1. Warm up daemon 1 to idle=1.
     let warmup_patch = root.join("warmup.patch");
     let warmup = run(
         Command::new(cli())
@@ -656,20 +703,21 @@ fn test_pool_daemon_sigkill_does_not_cross_jobs() {
         secs(60),
     );
     assert_eq!(code(warmup.status), 0, "{}", text(&warmup.stderr));
-    let deadline = Instant::now() + secs(15);
-    while Instant::now() < deadline {
-        if let Some(st) = pool_status(&pool_sock) {
-            if st.contains("idle=1") && st.contains("active=0") {
-                break;
+    wait_idle();
+    let daemon1_pids = pool_daemon_pids_for(&pool_dir);
+    assert_eq!(daemon1_pids.len(), 1, "expected one pool-serve daemon, found {daemon1_pids:?}");
+    let daemon1_pid = daemon1_pids[0];
+
+    // 2. Start job 1: prints JOB1_STARTED then writes 512 KiB to stderr (blocking on unread
+    // pipe backpressure); we also SIGSTOP job 1 so it stays alive mid-job across daemon 1 SIGKILL.
+    struct ResumeOnDrop(libc::pid_t, bool);
+    impl Drop for ResumeOnDrop {
+        fn drop(&mut self) {
+            if self.1 {
+                unsafe { libc::kill(self.0, libc::SIGCONT) };
             }
         }
-        thread::sleep(Duration::from_millis(20));
     }
-    let daemon_pids = pool_daemon_pids_for(&pool_dir);
-    assert_eq!(daemon_pids.len(), 1, "expected one pool-serve daemon, found {daemon_pids:?}");
-    let daemon_pid = daemon_pids[0];
-
-    // Start job1 that claims the warm VM, announces start on stderr, then sleeps 3s before editing.
     let p1 = root.join("job1.patch");
     let mut job1 = Spawned(
         Command::new(cli())
@@ -677,39 +725,23 @@ fn test_pool_daemon_sigkill_does_not_cross_jobs() {
             .env("LITEVM_POOL_IDLE_SECS", "30")
             .args([
                 "run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&p1),
-                "--", "sh", "-ec", "echo JOB1_STARTED >&2; sleep 3; echo job1 > old.txt",
+                "--", "sh", "-ec",
+                "echo JOB1_STARTED >&2; dd if=/dev/zero bs=65536 count=8 2>/dev/null | tr '\\0' x >&2; echo job1 > old.txt",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    let mut stderr = job1.0.stderr.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let reader = thread::spawn(move || {
-        let mut buf = [0u8; 256];
-        let mut seen = String::new();
-        while let Ok(n) = stderr.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
-            if seen.contains("JOB1_STARTED") {
-                let _ = tx.send(());
-                break;
-            }
-        }
-        let mut rest = Vec::new();
-        let _ = stderr.read_to_end(&mut rest);
-    });
-    rx.recv_timeout(secs(15)).expect("job1 did not start in warm VM");
-    let st_active = pool_status(&pool_sock).expect("pool status while job1 active");
-    assert_eq!(pool_field(&st_active, "claims"), Some(1), "job1 did not claim warm VM: {st_active}");
+    let mut job1_stderr = job1.0.stderr.take().unwrap();
+    read_until_marker(&mut job1_stderr, "JOB1_STARTED\n", secs(15));
+    let st1 = pool_status(&pool_sock).expect("daemon 1 status while job 1 active");
+    assert_eq!(pool_field(&st1, "active"), Some(1), "job 1 did not claim daemon 1 VM: {st1}");
+    let mut job1_paused = ResumeOnDrop(job1.0.id() as libc::pid_t, true);
+    unsafe { libc::kill(job1_paused.0, libc::SIGSTOP) };
 
-    // SIGKILL the pool daemon while job1 is executing.
-    unsafe { libc::kill(daemon_pid, libc::SIGKILL) };
-
-    // Wait for the orphaned warm VM to die promptly via the stdin ownership watchdog.
+    // 3. SIGKILL daemon 1 while job 1 is paused mid-job. Watchdog kills daemon 1's VM.
+    unsafe { libc::kill(daemon1_pid, libc::SIGKILL) };
     let kill_deadline = Instant::now() + secs(5);
     while Instant::now() < kill_deadline {
         if machine_processes_for(&pool_dir).is_empty() {
@@ -722,29 +754,73 @@ fn test_pool_daemon_sigkill_does_not_cross_jobs() {
         Vec::<String>::new(),
         "warm VM survived pool-serve SIGKILL"
     );
+    assert!(job1.0.try_wait().unwrap().is_none(), "job 1 should still be alive mid-job");
 
-    // Run job2 immediately; it must start a fresh daemon / VM and succeed with its own patch.
+    // 4. While job 1 is still alive mid-job, start replacement daemon 2 and wait until it
+    // boots a warm VM (`idle=1 active=0`).
+    let mut d2_cmd = Command::new(&sandbox_bin);
+    d2_cmd
+        .env("LITEVM_POOL_SIZE", "1")
+        .env("LITEVM_POOL_IDLE_SECS", "30")
+        .args(["pool-serve", s(&pool_dir), s(&seed_dir)])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        d2_cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let _daemon2 = d2_cmd.spawn().unwrap();
+    wait_idle();
+
+    // 5. Start job 2 and have it claim daemon 2's warm VM while job 1 is still live, blocking
+    // job 2 deterministically via unread pipe backpressure until we release it.
     let p2 = root.join("job2.patch");
-    let job2 = run(
+    let mut job2 = Spawned(
         Command::new(cli())
             .env("LITEVM_POOL_SIZE", "1")
             .env("LITEVM_POOL_IDLE_SECS", "30")
             .args([
                 "run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&p2),
-                "--", "sh", "-ec", "echo job2 > old.txt",
-            ]),
-        secs(60),
+                "--", "sh", "-ec",
+                "echo JOB2_STARTED >&2; dd if=/dev/zero bs=65536 count=8 2>/dev/null | tr '\\0' x >&2; echo job2 > old.txt",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
     );
-    assert_eq!(code(job2.status), 0, "{}", text(&job2.stderr));
-    let p2_text = fs::read_to_string(&p2).unwrap();
-    assert!(p2_text.contains("+job2"), "job2 patch missing expected edit: {p2_text}");
-    assert!(!p2_text.contains("job1"), "job2 patch contaminated by job1: {p2_text}");
+    let mut job2_stderr = job2.0.stderr.take().unwrap();
+    read_until_marker(&mut job2_stderr, "JOB2_STARTED\n", secs(15));
+    let st2 = pool_status(&pool_sock).expect("daemon 2 status while job 2 active");
+    assert_eq!(pool_field(&st2, "active"), Some(1), "job 2 did not claim daemon 2 warm VM: {st2}");
+    assert!(job1.0.try_wait().unwrap().is_none(), "job 1 exited before true overlap with job 2");
 
-    // job1 must fail and never publish a patch.
+    // 6. Resume and release job 1 while job 2 is mid-job in daemon 2's warm VM: job 1 must fail
+    // without publishing a patch and without disturbing job 2's active VM.
+    job1_paused.1 = false;
+    unsafe { libc::kill(job1_paused.0, libc::SIGCONT) };
+    let job1_drain = drain(job1_stderr);
     let job1_code = job1.wait(secs(15));
-    let _ = reader.join();
-    assert_ne!(job1_code, 0, "job1 unexpectedly succeeded after pool daemon SIGKILL");
-    assert!(!p1.exists(), "job1 published a patch after losing its VM lease");
+    let _ = job1_drain.recv_timeout(secs(5));
+    assert_ne!(job1_code, 0, "job 1 unexpectedly succeeded after losing daemon 1");
+    assert!(!p1.exists(), "job 1 published a patch after losing its VM lease");
+    let st2_still = pool_status(&pool_sock).expect("daemon 2 status after job 1 exited");
+    assert_eq!(pool_field(&st2_still, "active"), Some(1), "job 1 disturbed job 2's warm VM: {st2_still}");
+
+    // 7. Release job 2: it must complete on daemon 2's warm VM (`releases=1`) with only its own edit.
+    let job2_drain = drain(job2_stderr);
+    let job2_code = job2.wait(secs(30));
+    let job2_err = job2_drain.recv_timeout(secs(5)).unwrap_or_default();
+    assert_eq!(job2_code, 0, "job 2 failed: {}", text(&job2_err));
+    let p2_text = fs::read_to_string(&p2).unwrap();
+    assert!(p2_text.contains("+job2"), "job 2 patch missing expected edit: {p2_text}");
+    assert!(!p2_text.contains("job1"), "job 2 patch contaminated by job 1: {p2_text}");
+    let st2_done = wait_idle();
+    assert_eq!(
+        pool_field(&st2_done, "releases"),
+        Some(1),
+        "job 2 did not complete on daemon 2's warm VM: {st2_done}"
+    );
 
     let stop_out = run(Command::new(&sandbox_bin).args(["pool-stop", s(&seed_dir)]), secs(15));
     assert_eq!(code(stop_out.status), 0, "{}", text(&stop_out.stderr));
@@ -754,20 +830,279 @@ fn test_pool_daemon_sigkill_does_not_cross_jobs() {
 }
 
 #[test]
-fn test_pool_serve_refuses_foreign_directory_without_marker() {
+fn test_pool_serve_directory_guards_and_empty_recovery() {
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    let _vm = vm_lock();
     let tmp = tempdir();
-    let foreign = tmp.path().join("not-a-pool");
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let sandbox_bin = release("sandbox");
+    let seed_dir = seed();
+
+    // 1. Foreign-owned directory (root-owned /var/empty) is refused.
+    let foreign_root = Path::new("/var/empty");
+    let out_root = run(
+        Command::new(&sandbox_bin).args(["pool-serve", s(foreign_root), s(&seed_dir)]),
+        secs(10),
+    );
+    assert_ne!(code(out_root.status), 0, "pool-serve should refuse foreign-owned directory");
+
+    // 2. World-writable parent (/tmp) is refused without touching the target directory.
+    let tmp_bad = PathBuf::from(format!("/tmp/lp-test-{}", &uuid_hex()[..8]));
+    fs::create_dir(&tmp_bad).unwrap();
+    fs::set_permissions(&tmp_bad, fs::Permissions::from_mode(0o700)).unwrap();
+    let tmp_keep = tmp_bad.join("keep.txt");
+    fs::write(&tmp_keep, b"untouched").unwrap();
+    let out_parent = run(
+        Command::new(&sandbox_bin).args(["pool-serve", s(&tmp_bad), s(&seed_dir)]),
+        secs(10),
+    );
+    let keep_after = fs::read(&tmp_keep).ok();
+    let _ = fs::remove_dir_all(&tmp_bad);
+    assert_ne!(code(out_parent.status), 0, "pool-serve should refuse world-writable parent /tmp");
+    assert_eq!(keep_after.as_deref(), Some(b"untouched".as_slice()));
+
+    // 3. Self-owned directory with loose permissions (0755) is refused and untouched.
+    let loose = tmp.path().join("l");
+    assert!(litevm::pool_dir_fits_unix_socket(&loose));
+    fs::create_dir(&loose).unwrap();
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
+    let loose_keep = loose.join("keep.txt");
+    fs::write(&loose_keep, b"stay").unwrap();
+    let out_loose = run(
+        Command::new(&sandbox_bin).args(["pool-serve", s(&loose), s(&seed_dir)]),
+        secs(10),
+    );
+    assert_ne!(code(out_loose.status), 0, "pool-serve should refuse 0755 directory");
+    assert_eq!(fs::read(&loose_keep).unwrap(), b"stay");
+
+    // 4. Self-owned 0700 non-empty directory without marker is refused and untouched.
+    let foreign = tmp.path().join("f");
+    assert!(litevm::pool_dir_fits_unix_socket(&foreign));
     fs::create_dir(&foreign).unwrap();
     fs::set_permissions(&foreign, fs::Permissions::from_mode(0o700)).unwrap();
     let precious = foreign.join("precious.txt");
     fs::write(&precious, b"do not delete").unwrap();
-
     let out = run(
-        Command::new(release("sandbox")).args(["pool-serve", s(&foreign), s(&seed())]),
+        Command::new(&sandbox_bin).args(["pool-serve", s(&foreign), s(&seed_dir)]),
         secs(10),
     );
-    assert_ne!(code(out.status), 0, "pool-serve should refuse directory without marker");
+    assert_ne!(code(out.status), 0, "pool-serve should refuse non-empty directory without marker");
     assert!(foreign.exists(), "foreign directory was deleted");
     assert_eq!(fs::read(&precious).unwrap(), b"do not delete");
+
+    // 5. Path exceeding Unix sun_path limit fails clearly.
+    let too_long = tmp.path().join("a".repeat(80));
+    assert!(!litevm::pool_dir_fits_unix_socket(&too_long));
+    let out_long = run(
+        Command::new(&sandbox_bin).args(["pool-serve", s(&too_long), s(&seed_dir)]),
+        secs(10),
+    );
+    assert_ne!(code(out_long.status), 0, "pool-serve should reject overly long socket path");
+    assert!(!too_long.exists());
+
+    // 6. Empty self-owned 0700 directory recovers cleanly (crash between mkdir and marker write).
+    let empty = tmp.path().join("e");
+    assert!(litevm::pool_dir_fits_unix_socket(&empty));
+    fs::create_dir(&empty).unwrap();
+    fs::set_permissions(&empty, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cmd = Command::new(&sandbox_bin);
+    cmd.env("LITEVM_POOL_SIZE", "1")
+        .env("LITEVM_POOL_IDLE_SECS", "15")
+        .args(["pool-serve", s(&empty), s(&seed_dir)])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let mut daemon = Spawned(cmd.spawn().unwrap());
+    let sock = empty.join("p.sock");
+    let deadline = Instant::now() + secs(15);
+    while pool_status(&sock).is_none() {
+        assert!(Instant::now() < deadline, "daemon did not recover empty pool dir");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(empty.join(".litevm-pool-v1").is_file());
+    assert!(pool_shutdown(&sock));
+    assert_eq!(daemon.wait(secs(15)), 0);
+    assert!(!empty.exists(), "recovered pool dir was not cleaned up on shutdown");
+    assert_eq!(machine_processes_for(&empty), Vec::<String>::new());
+}
+
+#[test]
+fn test_pool_owned_env_outside_pool_does_not_kill_caller_group() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    let sandbox_bin = release("sandbox");
+    let seed_dir = seed();
+
+    // 1. Direct sandbox invocation with inherited LITEVM_POOL_OWNED=1 and stdin=/dev/null
+    // when sandbox is NOT its own process group leader must not arm the watchdog or kill its parent group.
+    let grants = root.join("grants.json");
+    fs::write(&grants, b"{}").unwrap();
+    let disk = root.join("disk");
+    let sock = root.join("s");
+    let br = run(
+        Command::new(&sandbox_bin)
+            .env("LITEVM_EPHEMERAL", "1")
+            .args(["machine-branch", s(&seed_dir), s(&disk), s(&grants)]),
+        secs(30),
+    );
+    assert_eq!(code(br.status), 0, "{}", text(&br.stderr));
+
+    let out = run(
+        Command::new("/bin/sh")
+            .process_group(0)
+            .args([
+                "-ec",
+                "LITEVM_POOL_OWNED=1 LITEVM_EPHEMERAL=1 \"$1\" machine-start \"$2\" \"$3\" </dev/null >/dev/null 2>&1 & \
+                 pid=$!; \
+                 i=0; while [ ! -S \"$3\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; \
+                 test -S \"$3\"; \
+                 kill -0 \"$pid\"; \
+                 kill -9 \"$pid\" 2>/dev/null || true; \
+                 wait \"$pid\" 2>/dev/null || true; \
+                 echo GROUP_SURVIVED",
+                "sh",
+                s(&sandbox_bin),
+                s(&disk),
+                s(&sock),
+            ]),
+        secs(30),
+    );
+    // Clean up any child krun-bridge tied to `sock` if still exiting.
+    for _ in 0..40 {
+        if machine_processes_for(root).is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(code(out.status), 0, "caller shell group was killed: {}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("GROUP_SURVIVED"), "missing marker: {}", text(&out.stdout));
+
+    // 2. Cold `litevm run` with inherited LITEVM_POOL_OWNED=1 must scrub the variable so
+    // its own setsid() child does not immediately self-kill on /dev/null stdin EOF.
+    let repo = root.join("repo");
+    make_fixture_repo(&repo);
+    let patch = root.join("cold-env.patch");
+    let cold = run(
+        Command::new(cli())
+            .env("LITEVM_POOL", "0")
+            .env("LITEVM_POOL_OWNED", "1")
+            .args(["run", "--seed", s(&seed_dir), "--repo", s(&repo), "--patch", s(&patch), "--", "true"]),
+        secs(60),
+    );
+    assert_eq!(code(cold.status), 0, "cold litevm run failed with inherited LITEVM_POOL_OWNED=1: {}", text(&cold.stderr));
+}
+
+#[test]
+fn test_stale_pgid_pointing_to_other_live_sandbox_is_not_killed() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt;
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let root = tmp.path();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    let sandbox_bin = release("sandbox");
+    let seed_dir = seed();
+
+    // 1. Start an unrelated live `sandbox machine-start` in its own process group.
+    let other_dir = root.join("o");
+    fs::create_dir(&other_dir).unwrap();
+    fs::set_permissions(&other_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let grants = other_dir.join("grants.json");
+    fs::write(&grants, b"{}").unwrap();
+    let other_disk = other_dir.join("disk");
+    let other_sock = other_dir.join("s");
+    let br = run(
+        Command::new(&sandbox_bin)
+            .env("LITEVM_EPHEMERAL", "1")
+            .args(["machine-branch", s(&seed_dir), s(&other_disk), s(&grants)]),
+        secs(30),
+    );
+    assert_eq!(code(br.status), 0, "{}", text(&br.stderr));
+
+    let mut other_cmd = Command::new(&sandbox_bin);
+    other_cmd
+        .env("LITEVM_EPHEMERAL", "1")
+        .env_remove("LITEVM_POOL_OWNED")
+        .args(["machine-start", s(&other_disk), s(&other_sock)])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        other_cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+    struct PgrpGuard(std::process::Child);
+    impl Drop for PgrpGuard {
+        fn drop(&mut self) {
+            let pid = self.0.id() as libc::pid_t;
+            unsafe { libc::killpg(pid, libc::SIGKILL) };
+            let _ = self.0.wait();
+        }
+    }
+    let mut other = PgrpGuard(other_cmd.spawn().unwrap());
+    let other_pid = other.0.id();
+    let deadline = Instant::now() + secs(15);
+    while !other_sock.exists() {
+        assert!(other.0.try_wait().unwrap().is_none(), "unrelated sandbox exited early");
+        assert!(Instant::now() < deadline, "unrelated sandbox socket did not appear");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // 2. Seed a pool dir with a stale marked `v-deadbeef-1` whose `pgid` points at `other_pid`.
+    let pool_dir = root.join("p");
+    assert!(litevm::pool_dir_fits_unix_socket(&pool_dir));
+    fs::create_dir(&pool_dir).unwrap();
+    fs::set_permissions(&pool_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(pool_dir.join(".litevm-pool-v1"), b"").unwrap();
+    let stale = pool_dir.join("v-deadbeef-1");
+    fs::create_dir(&stale).unwrap();
+    fs::set_permissions(&stale, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(stale.join(".vm"), b"").unwrap();
+    fs::write(stale.join("pgid"), format!("{other_pid}\n")).unwrap();
+
+    // 3. Start `pool-serve` on `pool_dir`: it must remove `v-deadbeef-1` without killing `other`.
+    let mut d_cmd = Command::new(&sandbox_bin);
+    d_cmd
+        .env("LITEVM_POOL_SIZE", "1")
+        .env("LITEVM_POOL_IDLE_SECS", "15")
+        .args(["pool-serve", s(&pool_dir), s(&seed_dir)])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        d_cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let mut daemon = Spawned(d_cmd.spawn().unwrap());
+    let pool_sock = pool_dir.join("p.sock");
+    let deadline = Instant::now() + secs(15);
+    while pool_status(&pool_sock).is_none() {
+        assert!(Instant::now() < deadline, "pool daemon did not start");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    assert!(!stale.exists(), "stale marked vm directory should be removed");
+    assert!(other.0.try_wait().unwrap().is_none(), "unrelated live sandbox was killed by stale pgid reap!");
+
+    // Confirm the unrelated sandbox still answers RPCs normally.
+    let mut client = UnixStream::connect(&other_sock).expect("connect to unrelated sandbox");
+    client.set_read_timeout(Some(secs(10))).unwrap();
+    client.set_write_timeout(Some(secs(10))).unwrap();
+    litevm::write_frame(&mut client, b"/bin/true").unwrap();
+    assert_eq!(litevm::read_number(&mut client).unwrap(), 0);
+    let _ = litevm::read_frame(&mut client).unwrap();
+    let _ = litevm::read_frame(&mut client).unwrap();
+
+    assert!(pool_shutdown(&pool_sock));
+    assert_eq!(daemon.wait(secs(15)), 0);
+    assert!(!pool_dir.exists());
+    drop(other);
+    assert_eq!(machine_processes_for(root), Vec::<String>::new());
 }
