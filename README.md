@@ -11,14 +11,14 @@ Hand an agent one commit. It works offline in its own VM, and you get back a pat
 
 ## Install
 
-Install the `alpha.3` pre-release on an Apple Silicon Mac with Git, Python 3.11 or newer and the [GitHub CLI](https://cli.github.com). The download is about 1.2 GB, almost all of it the guest image.
+Install the `alpha.4` pre-release on an Apple Silicon Mac with Git, Python 3.11 or newer and the [GitHub CLI](https://cli.github.com). The download is about 170 MiB, most of it the compressed guest image.
 
 ```sh
-mkdir litevm-alpha.3 && cd litevm-alpha.3
-gh release download v0.1.0-alpha.3 --repo afif1400/litevm
+mkdir litevm-alpha.4 && cd litevm-alpha.4
+gh release download v0.1.0-alpha.4 --repo afif1400/litevm
 shasum -a 256 -c SHA256SUMS
 python3 install.py --prefix "$HOME/.local" install "$PWD" \
-  --sha256 2da29379ebd82e50d0a3ad6605960a82edd7074b05d521cfa1ca34623273ca43
+  --sha256 87576ae88a8365dbd7935a22651b7a3b659eb59317905f533f920bcca319157d
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
