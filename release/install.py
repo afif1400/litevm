@@ -5,6 +5,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path
 import platform
@@ -34,6 +35,8 @@ SEED_FILES = [f"{SEED}/{n}" for n in ("base.ext4", "workspace.ext4", "machine.js
 # Directory ownership survives the gap between removing its last child and rmdir.
 ROOT_OWNER = "org.litevm.installer.owner"
 OWNER = b"LiteVM versioned installer v1\n"
+# Ceiling on the unpacked image, so a hostile rootfs.ext4.xz cannot fill the disk.
+MAX_IMAGE = 8 * 1024**3
 
 
 def digest(path):
@@ -155,6 +158,44 @@ def clone_image(source, destination):
     subprocess.run(["/bin/cp", "-c", source, destination], check=True)
 
 
+def unpacked_image(package):
+    """Yield the root image from rootfs.ext4.xz, the form a downloaded package ships it in."""
+    path = package / "rootfs.ext4.xz"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"missing root image in {package}")
+    size = 0
+    try:
+        with lzma.open(path) as stream:
+            while chunk := stream.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_IMAGE:
+                    raise ValueError(f"root image too large: {path}")
+                yield chunk
+    except (lzma.LZMAError, EOFError) as exc:
+        raise ValueError(f"corrupt root image: {path}") from exc
+
+
+def place_image(package, destination):
+    plain = package / "rootfs.ext4"
+    if os.path.lexists(plain):
+        clone_image(plain, destination)
+    else:
+        with destination.open("xb") as out:
+            for chunk in unpacked_image(package):
+                out.write(chunk)
+
+
+def verify_image(package, checksum):
+    plain = package / "rootfs.ext4"
+    if os.path.lexists(plain):
+        return verify(plain, checksum)
+    sha = hashlib.sha256()
+    for chunk in unpacked_image(package):
+        sha.update(chunk)
+    if sha.hexdigest() != checksum:
+        raise ValueError(f"checksum mismatch: {package / 'rootfs.ext4.xz'}")
+
+
 def mark_directory(path):
     subprocess.run(["/usr/bin/xattr", "-w", ROOT_OWNER, OWNER.hex(), path], check=True)
 
@@ -264,7 +305,7 @@ def install_new(z, raw, files, package, tx, dest, lock):
         path = stage / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if name == IMAGE:
-            clone_image(package / "rootfs.ext4", path)
+            place_image(package, path)
         else:
             with z.open(name) as src, path.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
@@ -365,7 +406,7 @@ def install(prefix, package, expected, lock):
                 if state["pending"]:
                     remove_version(dest, m, state)
             if manifest.exists():
-                verify(package / "rootfs.ext4", files[IMAGE])
+                verify_image(package, files[IMAGE])
                 for name, checksum in files.items():
                     verify(safe_child(dest, name), checksum)
                 signed_helpers(dest)

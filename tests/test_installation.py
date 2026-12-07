@@ -1,5 +1,6 @@
 import hashlib
 import json
+import lzma
 import os
 import shutil
 import tempfile
@@ -120,6 +121,35 @@ with (seed / 'workspace.ext4').open('wb') as disk:
         with self.assertRaisesRegex(ValueError, "another payload"):
             self.install(self.package("v1", b"x"))
         self.assertEqual(self.link.resolve(), original)
+
+    def test_compressed_image_installs_and_reverifies(self):
+        pkg, sha = self.package("v1")
+        image = (pkg / "rootfs.ext4").read_bytes()
+        (pkg / "rootfs.ext4").unlink()
+        (pkg / "rootfs.ext4.xz").write_bytes(lzma.compress(image))
+        self.install((pkg, sha))
+        installed = self.link.resolve().parents[2] / installer.IMAGE
+        self.assertEqual(installed.read_bytes(), image)
+        self.install((pkg, sha))
+        (pkg / "rootfs.ext4.xz").write_bytes(lzma.compress(b"bad"))
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.install((pkg, sha))
+
+    def test_reject_missing_corrupt_and_oversized_compressed_image(self):
+        pkg, sha = self.package("v1")
+        image = (pkg / "rootfs.ext4").read_bytes()
+        (pkg / "rootfs.ext4").unlink()
+        with self.assertRaisesRegex(ValueError, "missing root image"):
+            self.install((pkg, sha))
+        (pkg / "rootfs.ext4.xz").write_bytes(lzma.compress(image)[:-8])
+        with self.assertRaisesRegex(ValueError, "corrupt root image"):
+            self.install((pkg, sha))
+        (pkg / "rootfs.ext4.xz").write_bytes(lzma.compress(image))
+        with patch.object(installer, "MAX_IMAGE", len(image) - 1), \
+                self.assertRaisesRegex(ValueError, "too large"):
+            self.install((pkg, sha))
+        self.assertFalse(os.path.lexists(self.link))
+        self.install((pkg, sha))
 
     def test_failed_signature_or_seed_preserves_active_version(self):
         self.install(self.package("v1"))

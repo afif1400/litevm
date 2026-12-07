@@ -18,7 +18,7 @@ export PATH="$prefix/bin:$PATH"
 command -v litevm
 ```
 
-Set `archive_sha256` to the printed digest before running these commands. It covers `runtime.zip`, whose manifest pins the adjacent `rootfs.ext4`. Keep both files together. Same-volume APFS clones save space during packaging, installation and seed creation. Cross-volume copies require space for the entire image.
+Set `archive_sha256` to the printed digest before running these commands. It covers `runtime.zip`, whose manifest pins the adjacent `rootfs.ext4`. Keep both files together. To shrink a package for download, replace the image with `rootfs.ext4.xz` (`xz -9 -T0 rootfs.ext4`). The installer unpacks it and checks the result against the same pin. Same-volume APFS clones save space during packaging, installation and seed creation. Cross-volume copies require space for the entire image.
 
 | Path under the prefix | Contents and ownership |
 | --- | --- |
