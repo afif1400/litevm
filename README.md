@@ -11,7 +11,20 @@ Hand an agent one commit. It works offline in its own VM, and you get back a pat
 
 ## Install
 
-There is no binary release yet. Build it from source on an Apple Silicon Mac with Xcode, Docker, Git and rustup:
+Install the `alpha.3` pre-release on an Apple Silicon Mac with Git, Python 3.11 or newer and the [GitHub CLI](https://cli.github.com). The download is about 1.2 GB, almost all of it the guest image.
+
+```sh
+mkdir litevm-alpha.3 && cd litevm-alpha.3
+gh release download v0.1.0-alpha.3 --repo afif1400/litevm
+shasum -a 256 -c SHA256SUMS
+python3 install.py --prefix "$HOME/.local" install "$PWD" \
+  --sha256 2da29379ebd82e50d0a3ad6605960a82edd7074b05d521cfa1ca34623273ca43
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The programs carry a local ad-hoc signature. They are not signed with a Developer ID and not notarized. [docs/install.md](docs/install.md) covers upgrade and uninstall.
+
+To build from source instead, you need Xcode, Docker, Git and rustup:
 
 ```sh
 git clone https://github.com/afif1400/litevm.git && cd litevm
