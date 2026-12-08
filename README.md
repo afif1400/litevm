@@ -11,16 +11,13 @@ Hand an agent one commit. It works offline in its own VM, and you get back a pat
 
 ## Install
 
-Install the `alpha.4` pre-release on an Apple Silicon Mac with Git, Python 3.11 or newer and the [GitHub CLI](https://cli.github.com). The download is about 170 MiB, most of it the compressed guest image.
+Run this on an Apple Silicon Mac with Git, Python 3.11 or newer and the [GitHub CLI](https://cli.github.com), logged in with `gh auth login`. The repository is private, so a plain `curl` cannot download it.
 
 ```sh
-mkdir litevm-alpha.4 && cd litevm-alpha.4
-gh release download v0.1.0-alpha.4 --repo afif1400/litevm
-shasum -a 256 -c SHA256SUMS
-python3 install.py --prefix "$HOME/.local" install "$PWD" \
-  --sha256 87576ae88a8365dbd7935a22651b7a3b659eb59317905f533f920bcca319157d
-export PATH="$HOME/.local/bin:$PATH"
+gh api -H 'Accept: application/vnd.github.raw' repos/afif1400/litevm/contents/install.sh | bash
 ```
+
+It downloads the newest release (about 170 MiB), checks its checksums, installs it under `~/.local` and adds `~/.local/bin` to your PATH. To remove it, add `-s -- --uninstall` to the end of the same command. [install.sh](install.sh) lists the other options.
 
 The programs carry a local ad-hoc signature. They are not signed with a Developer ID and not notarized. [docs/install.md](docs/install.md) covers upgrade and uninstall.
 
