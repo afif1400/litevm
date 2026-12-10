@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiteVM demo: a real Bottle bug, fixed offline</title>
+<meta name="description" content="Step by step: LiteVM runs Bottle's test suite in throwaway microVMs, returns a checked patch for a real caching bug, and the patch replays cleanly in a fresh VM.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Funnel+Display:wght@400..700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@ui-sdk/web@0.1.0-beta.23/browser/web.css">
+<script type="module" src="https://cdn.jsdelivr.net/npm/@ui-sdk/web@0.1.0-beta.23/browser/web.js"></script>
+<link rel="stylesheet" href="assets/site.css">
+<style>
+.demo-hero > .wrap { padding-block: 72px 64px; }
+.demo-hero .head { margin-bottom: 0; }
+.demo-hero h1 em { display: inline; }
+.facts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 22px; margin-top: 28px; font: 500 12.5px/1.4 var(--mono); color: var(--ink2); }
+.facts b { color: var(--ink); font-weight: 600; }
+.step { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px 48px; max-width: 1080px; margin-inline: auto; }
+.step + .step { margin-top: 64px; }
+.step > div { min-width: 0; }
+.step-n { font: 500 12px/1 var(--mono); letter-spacing: .14em; color: var(--ink3); text-transform: uppercase; }
+.step h2 { font-size: clamp(26px, 2.6vw, 34px); margin-top: 12px; text-align: left; }
+.step-body > p { font-size: 16px; line-height: 1.6; color: var(--ink2); max-width: 680px; text-wrap: pretty; }
+.step-body > p + p { margin-top: 12px; }
+.step-body code, .step-body > p code { font: 500 .92em var(--mono); color: var(--ink); }
+.term { margin-top: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
+.term-h { display: flex; justify-content: space-between; gap: 12px; padding: 9px 14px; border-bottom: 1px solid var(--line2); font: 500 11.5px/1.3 var(--mono); color: var(--ink3); }
+.term pre { margin: 0; padding: 14px 16px; overflow-x: auto; font: 400 12.5px/1.65 var(--mono); color: var(--ink2); }
+.term pre .p { color: var(--accent); font-weight: 600; user-select: none; }
+.term pre .c { color: var(--ink); }
+.term pre .ok { color: var(--ok); font-weight: 600; }
+.term pre .bad { color: var(--bad); font-weight: 600; }
+.term pre .ad { color: var(--ok); } .term pre .de { color: var(--bad); }
+.tag { padding: 2px 8px; border-radius: 99px; font-weight: 600; }
+.tag.ok { background: var(--ok-soft); color: var(--ok); } .tag.bad { background: #F8E1DF; color: var(--bad); }
+details.more { margin-top: 12px; font-size: 14.5px; color: var(--ink2); }
+details.more summary { cursor: pointer; font-weight: 500; color: var(--ink); }
+.times { width: 100%; min-width: 0; max-width: 760px; margin: 0 auto; border-collapse: collapse; font-size: 15px; }
+.times th, .times td { padding: 12px 14px; border-bottom: 1px solid var(--line); text-align: left; }
+.times th { font: 500 11.5px/1.3 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ink3); }
+.times td.num { font-family: var(--mono); text-align: right; white-space: nowrap; }
+.times-note { max-width: 760px; margin: 16px auto 0; font-size: 13.5px; line-height: 1.55; color: var(--ink3); }
+@media (max-width: 860px) { .step { grid-template-columns: minmax(0, 1fr); gap: 12px; } .demo-hero > .wrap { padding-block: 52px 44px; } }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="LiteVM home">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/><rect x="2" y="12" width="8" height="8" rx="1.5"/><rect x="2" y="22" width="8" height="8" rx="1.5"/><rect x="12" y="12" width="8" height="8" rx="1.5"/><rect x="12" y="22" width="8" height="8" rx="1.5"/><rect x="22" y="22" width="8" height="8" rx="1.5"/><rect x="12" y="2" width="8" height="8" rx="1.5" opacity=".45"/><rect x="23.5" y="13.5" width="5" height="5" rx="1" opacity=".25"/></g><rect x="23" y="1" width="8" height="8" rx="1.5" fill="var(--accent)" transform="rotate(12 27 5)"/></svg>
+      LiteVM
+    </a>
+    <nav aria-label="Sections">
+      <a href="./#how">How it works</a>
+      <a href="./#inside">What you get</a>
+      <a href="./#use">Usage</a>
+      <a href="./#compare">Compare</a>
+      <a href="./#limits">Limits</a>
+    </nav>
+    <div class="nav-r">
+    <a class="gh" href="https://github.com/afif1400/litevm">
+      <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      GitHub <b>alpha</b>
+    </a>
+    <ui-button><a class="btn primary sm" href="./#install">Install</a></ui-button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="demo-hero">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><i></i>Demo &middot; an open-source project</p>
+      <h1>A real bug in Bottle. <em>Fixed in VMs that no longer exist.</em></h1>
+      <p class="lead">Bottle is a popular Python web framework. Its file server sends a full download when it should answer &ldquo;not modified&rdquo;. Here is that fix, from a failing check to a patch replayed in a clean VM. Every command and number below comes from the recorded run.</p>
+      <p class="facts"><span><b>Bottle</b> 4bf4816 &middot; MIT</span><span><b>LiteVM</b> v0.1.0-alpha.4</span><span><b>Python</b> 3.11 standard library only</span><span><b>Recorded</b> 10 Dec 2026</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="wrap">
+
+    <div class="step">
+      <div><p class="step-n">Step 1</p><h2>Find the bug.</h2></div>
+      <div class="step-body">
+        <p><code>static_file()</code> sends a <code>Last-Modified</code> date in whole seconds. When the browser sends that date back, Bottle compares it with the file&rsquo;s exact timestamp, which usually has a fraction of a second. The whole-second date always looks older, so Bottle answers <code>200</code> and sends the file again instead of <code>304 Not Modified</code>.</p>
+        <div class="term"><div class="term-h"><span>bottle.py, line 2817</span><span>before</span></div><pre>        ims = parse_date(ims.split(";")[0].strip()) or 0
+<span class="de">        if ims &gt;= stats.st_mtime:</span>
+            return HTTPResponse(status=304, **headers)</pre></div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div><p class="step-n">Step 2</p><h2>Prove it fails.</h2></div>
+      <div class="step-body">
+        <p>LiteVM copies one commit into a fresh, offline VM and runs a short check there. The check gives a file a <code>.5</code> second timestamp, asks for it, then asks again with the date it was given. The check fails, so no patch is written.</p>
+        <div class="term"><div class="term-h"><span>Your Mac</span><span class="tag bad">exit 1 &middot; 0.31 s</span></div><pre><span class="p">$ </span><span class="c">REV=4bf4816ab20852a333c72a535b8b8579b4043522</span>
+<span class="p">$ </span><span class="c">litevm run --repo bottle --rev "$REV" --patch before.patch -- \
+    sh -ec 'python3 -B -c "$1" &amp;&amp; python3 -B -m unittest discover -s test -t .' sh "$CHECK"</span>
+Traceback (most recent call last):
+  File "&lt;string&gt;", line 11, in &lt;module&gt;
+<span class="bad">AssertionError: expected 304 for If-Modified-Since='Tue, 14 Nov 2023 22:13:20 GMT', got 200</span></pre></div>
+        <details class="more"><summary>The check ($CHECK)</summary><div class="term"><pre>import os, tempfile, wsgiref.util
+from bottle import Bottle, request, response, static_file
+e = {}; wsgiref.util.setup_testing_defaults(e); Bottle(); request.bind(e); response.bind()
+fd, path = tempfile.mkstemp(); os.close(fd)
+try:
+    os.utime(path, (1700000000.5, 1700000000.5))
+    r1 = static_file(os.path.basename(path), root=os.path.dirname(path))
+    lm = r1.headers[&quot;Last-Modified&quot;]; r1.body.close()
+    request.environ[&quot;HTTP_IF_MODIFIED_SINCE&quot;] = lm
+    r2 = static_file(os.path.basename(path), root=os.path.dirname(path))
+    assert r2.status_code == 304, f&quot;expected 304 for If-Modified-Since={lm!r}, got {r2.status_code}&quot;
+finally:
+    os.unlink(path)</pre></div></details>
+      </div>
+    </div>
+
+    <div class="step">
+      <div><p class="step-n">Step 3</p><h2>Fix it in a fresh VM.</h2></div>
+      <div class="step-body">
+        <p>A new VM gets the same commit. The edit compares against the whole-second timestamp and adds a regression test. Then the check and Bottle&rsquo;s full test suite run. Everything passes, so LiteVM checks the change on the Mac and returns it as a patch. The VM is then deleted.</p>
+        <div class="term"><div class="term-h"><span>Your Mac</span><span class="tag ok">exit 0 &middot; 0.53 s</span></div><pre><span class="p">$ </span><span class="c">litevm run --repo bottle --rev "$REV" --patch fix.patch -- \
+    sh -ec 'python3 -B -c "$1" &amp;&amp; python3 -B -c "$2" &amp;&amp; python3 -B -m unittest discover -s test -t .' \
+    sh "$EDIT" "$CHECK"</span>
+----------------------------------------------------------------------
+Ran 364 tests in 0.099s
+
+<span class="ok">OK</span>
+{"bytes":2044,"commit":"4bf4816…","patch":"fix.patch","sha256":"231c8f4b…","tree":"6edd3ff4…"}</pre></div>
+        <div class="term"><div class="term-h"><span>fix.patch</span><span>2 files, +20 &minus;1</span></div><pre>--- a/bottle.py
++++ b/bottle.py
+@@ -2814,7 +2814,7 @@ def static_file(filename, root,
+     ims = getenv('HTTP_IF_MODIFIED_SINCE')
+     if ims and not inm:
+         ims = parse_date(ims.split(";")[0].strip()) or 0
+<span class="de">-        if ims &gt;= stats.st_mtime:</span>
+<span class="ad">+        if ims &gt;= int(stats.st_mtime):</span>
+             return HTTPResponse(status=304, **headers)
+ test/test_sendfile.py | 19 +++++++++++++++++++  (new test_ims_subsecond_mtime)</pre></div>
+        <p>For this demo, a short script made the edit (<code>$EDIT</code>), standing in for an agent. Paths and hashes are shortened here.</p>
+      </div>
+    </div>
+
+    <div class="step">
+      <div><p class="step-n">Step 4</p><h2>Replay it somewhere clean.</h2></div>
+      <div class="step-body">
+        <p>Apply the patch to a clean checkout of the same commit, and you get exactly the tree LiteVM recorded. Run that commit in another fresh VM: all 364 tests pass, and the run returns an empty diff, so nothing else changed.</p>
+        <div class="term"><div class="term-h"><span>Your Mac</span><span class="tag ok">exit 0 &middot; 0.51 s</span></div><pre><span class="p">$ </span><span class="c">git -C replay apply --index fix.patch &amp;&amp; git -C replay write-tree</span>
+6edd3ff48940cc3c5bd845f85d94e8fa6c3d78ae   <span class="ok">matches the patch receipt</span>
+<span class="p">$ </span><span class="c">git -C replay commit -m "Apply verified LiteVM patch"</span>
+<span class="p">$ </span><span class="c">litevm run --repo replay --rev HEAD --patch replay.patch -- \
+    sh -ec 'python3 -B -c "$1" &amp;&amp; python3 -B -m unittest discover -s test -t .' sh "$CHECK"</span>
+Ran 364 tests in 0.102s
+
+<span class="ok">OK</span>
+{"bytes":0, …}   <span class="ok">empty replay diff</span></pre></div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<section class="sec">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><i></i>Timings</p>
+      <h2>Each run, start to finish.</h2>
+    </div>
+    <table class="times">
+      <thead><tr><th>Run</th><th>Result</th><th style="text-align:right">Warm VM</th><th style="text-align:right">Cold boot</th></tr></thead>
+      <tbody>
+        <tr><td>Check before the fix</td><td>fails, no patch</td><td class="num">0.31 s</td><td class="num">0.29 s</td></tr>
+        <tr><td>Fix and full suite</td><td>364 passed, 2,044-byte patch</td><td class="num">0.53 s</td><td class="num">0.62 s</td></tr>
+        <tr><td>Replay in a clean checkout</td><td>364 passed, empty diff</td><td class="num">0.51 s</td><td class="num">0.56 s</td></tr>
+      </tbody>
+    </table>
+    <p class="times-note">Wall-clock time of each whole <code>litevm</code> command, timed with Python&rsquo;s <code>time.perf_counter()</code> around the process on an M4 Pro Mac. &ldquo;Cold boot&rdquo; turns off the warm VM pool (<code>LITEVM_POOL=0</code>). The first check ran before the pool had started.</p>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><i></i>Found on the way</p>
+      <h2>What didn&rsquo;t work.</h2>
+      <p class="lead">The first project we tried was Tornado. Its tests start local servers, and the LiteVM guest doesn&rsquo;t bring up its loopback interface yet, so they failed with <code>Cannot assign requested address</code>. That is a LiteVM bug, and it&rsquo;s next on the list. Until it&rsquo;s fixed, tests that open a socket on 127.0.0.1 won&rsquo;t run.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="./">LiteVM</a>
+    <a href="https://github.com/afif1400/litevm">GitHub</a>
+    <a href="https://github.com/afif1400/litevm/blob/master/docs/install.md">Install docs</a>
+    <a href="https://github.com/afif1400/litevm/blob/master/BENCHMARK.md">Benchmark</a>
+    <a href="https://github.com/afif1400/litevm/blob/master/docs/ROADMAP.md">Roadmap</a>
+    <a href="https://github.com/afif1400/litevm/blob/master/LICENSE">Apache-2.0</a>
+    <p>Disposable Linux microVMs for coding agents on Apple Silicon. Built on Hypervisor.framework and libkrun.</p>
+  </div>
+</footer>
+
+</body>
+</html>
