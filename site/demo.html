@@ -78,8 +78,8 @@ details.more summary { cursor: pointer; font-weight: 500; color: var(--ink); }
     <div class="head">
       <p class="eyebrow"><i></i>Demo &middot; an open-source project</p>
       <h1>A real bug in Bottle. <em>Fixed in VMs that no longer exist.</em></h1>
-      <p class="lead">Bottle is a popular Python web framework. Its file server sends a full download when it should answer &ldquo;not modified&rdquo;. Here is that fix, from a failing check to a patch replayed in a clean VM. Every command and number below comes from the recorded run.</p>
-      <p class="facts"><span><b>Bottle</b> 4bf4816 &middot; MIT</span><span><b>LiteVM</b> v0.1.0-alpha.4</span><span><b>Python</b> 3.11 standard library only</span><span><b>Recorded</b> 10 Dec 2026</span></p>
+      <p class="lead">Bottle is a popular Python web framework. A recent cleanup on its development branch made its file server send a full download when it should answer &ldquo;not modified&rdquo;. Here is that fix, from a failing check to a patch replayed in a clean VM. Every command and number below comes from the recorded run.</p>
+      <p class="facts"><span><b>Bottle</b> main @ 4bf4816 &middot; MIT</span><span><b>LiteVM</b> v0.1.0-alpha.4</span><span><b>Python</b> 3.11 standard library only</span><span><b>Recorded</b> 10 Dec 2026</span></p>
     </div>
   </div>
 </section>
@@ -91,6 +91,7 @@ details.more summary { cursor: pointer; font-weight: 500; color: var(--ink); }
       <div><p class="step-n">Step 1</p><h2>Find the bug.</h2></div>
       <div class="step-body">
         <p><code>static_file()</code> sends a <code>Last-Modified</code> date in whole seconds. When the browser sends that date back, Bottle compares it with the file&rsquo;s exact timestamp, which usually has a fraction of a second. The whole-second date always looks older, so Bottle answers <code>200</code> and sends the file again instead of <code>304 Not Modified</code>.</p>
+        <p>Released Bottle 0.13 compares against <code>int(stats.st_mtime)</code> and works. A July 2026 cleanup on the development branch, <code>main</code>, dropped the <code>int()</code>, so the bug is in unreleased code only.</p>
         <div class="term"><div class="term-h"><span>bottle.py, line 2817</span><span>before</span></div><pre>        ims = parse_date(ims.split(";")[0].strip()) or 0
 <span class="de">        if ims &gt;= stats.st_mtime:</span>
             return HTTPResponse(status=304, **headers)</pre></div>
