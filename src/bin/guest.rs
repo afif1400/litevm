@@ -138,12 +138,30 @@ mod linux {
         Ok(())
     }
 
+    // The kernel leaves lo down; jobs need 127.0.0.1 for local test servers.
+    fn loopback_up() -> io::Result<()> {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 { return Err(io::Error::last_os_error()); }
+        let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut req: libc::ifreq = unsafe { mem::zeroed() };
+        req.ifr_name[0] = b'l' as libc::c_char;
+        req.ifr_name[1] = b'o' as libc::c_char;
+        unsafe {
+            if libc::ioctl(socket.as_raw_fd(), libc::SIOCGIFFLAGS as _, &mut req) < 0 { return Err(io::Error::last_os_error()); }
+            req.ifr_ifru.ifru_flags |= libc::IFF_UP as libc::c_short;
+            if libc::ioctl(socket.as_raw_fd(), libc::SIOCSIFFLAGS as _, &req) < 0 { return Err(io::Error::last_os_error()); }
+        }
+        Ok(())
+    }
+
     pub fn run() -> io::Result<()> {
         let argv: Vec<_> = std::env::args().skip(1).collect();
         let argv: Vec<_> = argv.iter().map(String::as_str).collect();
         if !argv.is_empty() {
             std::process::exit(super::jobs::helper(&argv)?);
         }
+        loopback_up()?;
         let has_source = std::fs::read_to_string("/proc/cmdline")?
             .split_whitespace()
             .any(|key| key == "prototype.source=1");
