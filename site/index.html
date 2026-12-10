@@ -315,8 +315,9 @@ td span::before { content: ""; width: 18px; height: 18px; border-radius: 50%; fl
 .limits dt { font: 600 17px/1.3 var(--sans); letter-spacing: -0.02em; }
 .limits dt::before { content: attr(data-n); display: block; font: 500 11.5px/1 var(--mono); letter-spacing: 0.12em; color: var(--ink3); margin-bottom: 16px; }
 .limits dd { margin-top: 7px; font-size: 15px; line-height: 1.55; color: var(--ink2); }
+.proof-note { margin-top: 18px; font-size: 13.5px; color: var(--ink3); }
 /* wide screens: the grid runs rail to rail, like the strip under the hero */
-@media (min-width: 861px) { #limits > .wrap { padding-inline: 0; padding-bottom: 0; } .limits { border-left: 0; } .limits > div { padding: 28px 32px 34px; } .limits > div:nth-child(3n) { border-right: 0; } .limits > div:nth-last-child(-n+3) { border-bottom: 0; } }
+@media (min-width: 861px) { #limits > .wrap, #proof > .wrap { padding-inline: 0; padding-bottom: 0; } #proof .proof-note { margin: 0; padding: 18px 32px 26px; } .limits { border-left: 0; } .limits > div { padding: 28px 32px 34px; } .limits > div:nth-child(3n) { border-right: 0; } .limits > div:nth-last-child(-n+3) { border-bottom: 0; } }
 @media (max-width: 860px) { .limits { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 560px) { .limits { grid-template-columns: 1fr; } }
 
@@ -476,6 +477,21 @@ footer p { flex-basis: 100%; font: 400 12px/1.5 var(--mono); color: var(--ink3);
     </div>
     <div class="pin-room"></div>
     </div>
+  </div>
+</section>
+
+<section class="sec" id="proof">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><i></i>Tried on real work</p>
+      <h2>One real ticket.<br><em>On a production codebase.</em></h2>
+    </div>
+    <dl class="limits">
+      <div><dt data-n="01">85 tests passed.</dt><dd>The agent changed how a private production Python codebase picks its CI test groups. Its patch was replayed in a fresh offline VM, and every test passed.</dd></div>
+      <div><dt data-n="02">Zero extra changes.</dt><dd>Applying the returned patch to a clean checkout gave exactly the recorded tree.</dd></div>
+      <div><dt data-n="03">3.4 seconds per run.</dt><dd>That was the existing 73-test suite, end to end in a fresh VM. Preparing the dependencies offline took 11.4 seconds, once.</dd></div>
+    </dl>
+    <p class="proof-note">The code is private, so only the numbers are shown here. Recorded November 2026, before alpha.4.</p>
   </div>
 </section>
 
