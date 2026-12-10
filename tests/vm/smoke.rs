@@ -69,3 +69,33 @@ fn smoke() {
     println!("Passed concurrent success/failure, timeout, verified binary/add/delete/symlink patch, \
               no overwrite, dirty checkout isolation and disposable workspace cleanup.");
 }
+
+const LOOPBACK: &str = r#"
+import os, socket, sys
+assert os.listdir("/sys/class/net") == ["lo"], os.listdir("/sys/class/net")
+assert open("/proc/net/route").read().count("\n") == 1, "guest has a route out"
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+server.listen(1)
+client = socket.create_connection(server.getsockname(), timeout=5)
+conn, _ = server.accept()
+client.sendall(b"loopback-ok")
+print(conn.recv(32).decode(), file=sys.stderr)
+"#;
+
+#[test]
+fn loopback() {
+    let _vm = vm_lock();
+    let tmp = tempdir();
+    let repo = tmp.path().join("source");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "--template="]);
+    fs::write(repo.join("README"), "x\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["-c", "user.name=test", "-c", "user.email=test@local", "commit", "-qm", "base"]);
+    let out = run(Command::new(cli()).arg("run").arg("--repo").arg(&repo).args(["--timeout", "20"])
+        .arg("--patch").arg(tmp.path().join("loopback.patch")).args(["--", "python3", "-c", LOOPBACK]),
+        Duration::from_secs(60));
+    assert_eq!(code(out.status), 0, "{}", text(&out.stderr));
+    assert_eq!(text(&out.stderr).trim(), "loopback-ok");
+}
