@@ -170,7 +170,7 @@ enum ParsedAction {
 }
 
 const TOP_HELP: &str = "\
-usage: litevm [-h] {prepare,run,replay,trial,recover,job-start,job-run,job-status,job-logs,job-cancel,create,start,status,exec,stop,resume,fork,delete} ...
+usage: litevm [-h] [--version] {prepare,run,replay,trial,recover,job-start,job-run,job-status,job-logs,job-cancel,create,start,status,exec,stop,resume,fork,delete} ...
 
 Run offline jobs and manage named Linux workspaces.
 
@@ -229,6 +229,7 @@ fn os_to_utf8(arg: &OsStr, label: &str) -> Result<String, CliExit> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OptKind {
     Help,
+    Version,
     Value,
     Flag,
 }
@@ -240,11 +241,20 @@ struct OptDef {
     kind: OptKind,
 }
 
-const TOP_OPTS: &[OptDef] = &[OptDef {
-    long: "--help",
-    short: Some("-h"),
-    kind: OptKind::Help,
-}];
+const TOP_OPTS: &[OptDef] = &[
+    OptDef {
+        long: "--help",
+        short: Some("-h"),
+        kind: OptKind::Help,
+    },
+    OptDef {
+        long: "--version",
+        short: None,
+        kind: OptKind::Version,
+    },
+];
+
+const VERSION: &str = concat!("litevm ", env!("CARGO_PKG_VERSION"), "\n");
 
 const PREPARE_OPTS: &[OptDef] = &[
     OptDef {
@@ -627,14 +637,17 @@ fn parse_cli(args: &[OsString], default_seed: &Path) -> Result<ParsedAction, Cli
                 after_double_dash = true;
             }
             TokenClass::Option { opt, explicit } => {
-                debug_assert_eq!(opt.kind, OptKind::Help);
+                let (name, text) = match opt.kind {
+                    OptKind::Version => ("--version", VERSION),
+                    _ => ("-h/--help", TOP_HELP),
+                };
                 if let Some(val) = explicit {
                     return Err(CliExit::Usage(format!(
-                        "litevm: error: argument -h/--help: ignored explicit argument '{}'",
+                        "litevm: error: argument {name}: ignored explicit argument '{}'",
                         val.to_string_lossy()
                     )));
                 }
-                return Ok(ParsedAction::Help(TOP_HELP));
+                return Ok(ParsedAction::Help(text));
             }
             TokenClass::Ambiguous { matches } => {
                 return Err(CliExit::Usage(format!(
@@ -655,7 +668,7 @@ fn parse_cli(args: &[OsString], default_seed: &Path) -> Result<ParsedAction, Cli
 
     let Some(op_idx) = op_idx else {
         return Err(CliExit::Usage(
-            "usage: litevm [-h] {prepare,run,...} ...\nlitevm: error: the following arguments are required: op"
+            "usage: litevm [-h] [--version] {prepare,run,...} ...\nlitevm: error: the following arguments are required: op"
                 .into(),
         ));
     };
@@ -746,7 +759,7 @@ fn parse_prepare(args: &[OsString], default_seed: &Path) -> Result<ParsedAction,
                         _ => unreachable!(),
                     }
                 }
-                OptKind::Flag => unreachable!("no flag options"),
+                OptKind::Flag | OptKind::Version => unreachable!("no flag or version options"),
             },
             TokenClass::Ambiguous { matches } => {
                 return Err(CliExit::Usage(format!(
@@ -823,7 +836,7 @@ fn parse_run(args: &[OsString], default_seed: &Path) -> Result<ParsedAction, Cli
                         _ => unreachable!(),
                     }
                 }
-                OptKind::Flag => unreachable!("no flag options"),
+                OptKind::Flag | OptKind::Version => unreachable!("no flag or version options"),
             },
             TokenClass::Ambiguous { matches } => {
                 return Err(CliExit::Usage(format!(
@@ -2421,6 +2434,15 @@ mod tests {
             })
         );
 
+    }
+
+    #[test]
+    fn version_prints_package_version() {
+        let seed = Path::new("/default/seed");
+        assert_eq!(VERSION, "litevm 0.1.0-alpha.6\n");
+        for args in [&["--version"][..], &["--v"], &["--version", "run"]] {
+            assert_eq!(parse_cli(&os(args), seed).unwrap(), ParsedAction::Help(VERSION));
+        }
     }
 
     #[test]

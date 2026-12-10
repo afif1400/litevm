@@ -14,6 +14,8 @@ cargo release-inputs build --cache "$HOME/Library/Caches/litevm-r1"
 cargo test --locked --test vm smoke
 ```
 
+Before tagging a release, set `version` in Cargo.toml to the release version (for example `0.1.0-alpha.6`); `litevm --version` prints it. That changes Cargo.lock, so update `cargo_lock_sha256` in [inputs.json](inputs.json) to the new `shasum -a 256 Cargo.lock`.
+
 Start with several GiB of free space on both the Mac and the Docker disk. Each filesystem image has a logical size of 1152 MiB. The seed adds a sparse 4 GiB workspace. The build needs enough memory in Docker to mount a 650 MiB temporary build directory. Keep the checkout at its build path while using the seed. A fresh checkout can reuse the checked downloads and Docker layers. Each build fetches locked Rust packages into an empty temporary Cargo home. The host SDK, rustup installation and Docker engine are trusted builder prerequisites.
 
 `out/build-manifest.json` contains the revision, input manifest digest, tool versions, acquisition/build times, output digests and the dependencies reported by `otool -L`. The immutable outputs can be compared between builders. The seed records local paths and file identities. Its writable disk has its own filesystem UUID. Rebuild the seed locally with `target/release/litevm prepare --images out/image --seed NEW_PATH`.

@@ -43,7 +43,7 @@
     "image": "redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
     "arm64_manifest": "sha256:52d1ea8a654b10f06af3ecda4e9dbcd035c7868b5c49ee7975de917f81de13db"
   },
-  "cargo_lock_sha256": "774e87c04fdb15c4d32e5088bce37e396a51f0f16a1a15478a17e6ef40cbab5c",
+  "cargo_lock_sha256": "7d6791a4f2ba45f8a6bd9496ce418f12c3090e9bae25c587b7965cfed2c1c05f",
   "files": {
     "vmlinux-arm64": "67bac9f416af4cdc9b151e4ba4962d6515e0ad7acc53816761cf964aa6af6ea0",
     "lib/libMoltenVK.dylib": "945c9d86e886edc19a9cc3975336f4c67279d3ca884bf55638b041d8921fd16f",
