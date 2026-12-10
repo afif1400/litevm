@@ -11,10 +11,10 @@ Hand an agent one commit. It works offline in its own VM, and you get back a pat
 
 ## Install
 
-Run this on an Apple Silicon Mac with Git, Python 3.11 or newer and the [GitHub CLI](https://cli.github.com), logged in with `gh auth login`. The repository is private, so a plain `curl` cannot download it.
+Run this on an Apple Silicon Mac with Git and Python 3.11 or newer.
 
 ```sh
-gh api -H 'Accept: application/vnd.github.raw' repos/afif1400/litevm/contents/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/afif1400/litevm/master/install.sh | bash
 ```
 
 It downloads the newest release (about 170 MiB), checks its checksums, installs it under `~/.local` and adds `~/.local/bin` to your PATH. To remove it, add `-s -- --uninstall` to the end of the same command. [install.sh](install.sh) lists the other options.

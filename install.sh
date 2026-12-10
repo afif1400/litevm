@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install LiteVM from the newest GitHub release:
-#   gh api -H 'Accept: application/vnd.github.raw' repos/afif1400/litevm/contents/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/afif1400/litevm/master/install.sh | bash
 # Options (after `bash -s --`):
 #   --version TAG    install this release tag instead of the newest one
 #   --prefix DIR     install under DIR (default: ~/.local)
@@ -16,6 +16,10 @@ modify_path=true
 
 say() { printf 'litevm: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
+fetch() {
+    curl -fsSL --retry 3 -o "$work/$1" "https://github.com/$REPO/releases/download/$tag/$1" < /dev/null \
+        || die "could not download $1 from $tag"
+}
 
 # Wrapped in a function so a download cut short by the pipe runs nothing.
 main() {
@@ -32,19 +36,17 @@ done
 [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "LiteVM needs an Apple Silicon Mac"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' < /dev/null 2> /dev/null \
     || die "LiteVM needs Python 3.11 or newer as python3"
-command -v gh > /dev/null || die "the repository is private; install the GitHub CLI (https://cli.github.com) and run: gh auth login"
-gh auth status > /dev/null 2>&1 < /dev/null || die "run: gh auth login"
 
 # GitHub's "latest release" skips pre-releases, so take the newest published release of any kind.
-[ -n "$tag" ] || tag=$(gh api "repos/$REPO/releases?per_page=20" \
-    --jq '[.[] | select(.draft | not)][0].tag_name // empty' < /dev/null)
+[ -n "$tag" ] || tag=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=20" < /dev/null \
+    | python3 -c 'import json, sys; print(next((r["tag_name"] for r in json.load(sys.stdin) if not r["draft"]), ""))')
 [ -n "$tag" ] || die "no release found in $REPO"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 if [ "$action" = uninstall ]; then
-    gh release download "$tag" --repo "$REPO" -p install.py -D "$work" < /dev/null
+    fetch install.py
     python3 "$work/install.py" --prefix "$prefix" uninstall < /dev/null
     exit
 fi
@@ -52,8 +54,13 @@ fi
 prefix=${prefix/#\~/$HOME}
 prefix=$(mkdir -p "$prefix" && cd "$prefix" && pwd)
 say "downloading $tag"
-gh release download "$tag" --repo "$REPO" -D "$work" \
-    -p runtime.zip -p 'rootfs.ext4*' -p install.py -p SHA256SUMS < /dev/null
+fetch SHA256SUMS
+for name in $(awk '{print $2}' "$work/SHA256SUMS"); do
+    case $name in
+        install.py | runtime.zip | rootfs.ext4 | rootfs.ext4.xz) fetch "$name" ;;
+        *) die "unexpected file in SHA256SUMS: $name" ;;
+    esac
+done
 (cd "$work" && shasum -a 256 -c SHA256SUMS > /dev/null) || die "checksum mismatch in $tag"
 sha=$(awk '$2 == "runtime.zip" {print $1}' "$work/SHA256SUMS")
 python3 "$work/install.py" --prefix "$prefix" install "$work" --sha256 "$sha" < /dev/null
