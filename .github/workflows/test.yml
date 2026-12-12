@@ -1,0 +1,43 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  no-vm:
+    # Apple Silicon runner. These tests boot no VM and need no kernel, image or
+    # libkrun files. The real-VM tests run on a maintainer's Mac (CONTRIBUTING.md).
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Show host
+        run: |
+          uname -m
+          sw_vers
+          echo "kern.hv_support=$(sysctl -n kern.hv_support 2>/dev/null || echo unknown)"
+          rustc --version
+          python3 --version
+      - name: Rust unit tests
+        run: cargo test --locked --lib --bins
+      - name: Build the CLI
+        run: cargo build --locked --release --bin litevm
+      - name: Recovery tests (private stores, no VM)
+        run: cargo test --locked --test vm "recovery::"
+      - name: Installer and release checks
+        # test_documentation_fixture_and_merged_installer_are_pinned is left out: it reads
+        # release/install.py from a commit that is not in the public history.
+        run: >-
+          python3 -m unittest -v tests.test_installation
+          tests.test_release_candidate.CandidateSources.test_trusted_manifest_lists_exact_assets_once
+      - name: Installer script syntax
+        run: bash -n install.sh
