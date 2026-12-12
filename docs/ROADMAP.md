@@ -1,5 +1,7 @@
 # Product roadmap
 
+Read the [architecture](ARCHITECTURE.md) for the current runtime and the [delivery plan](PLAN.md) for the proposed changes, test cases and release gates.
+
 The first user is a coding agent on a developer’s Apple Silicon Mac. Its job starts with a known commit and ends with a patch the developer can review. Complete a real project task locally before widening the release. The maintainer will select the public repository owner and source license.
 
 | Milestone | Functionality | Evidence required |
