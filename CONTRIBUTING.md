@@ -38,6 +38,10 @@ cargo test --locked --test vm recovery
 
 Four release-candidate tests skip themselves unless `LITEVM_CANDIDATE_DIR` points at a delivered bundle.
 
+### What runs on GitHub
+
+Every pull request and every push to `master` runs [.github/workflows/test.yml](.github/workflows/test.yml) on an Apple Silicon macOS runner. It runs only the tests that boot no VM and need no kernel, image or libkrun files: the Rust unit tests, the `recovery::` tests, the installer and release checks, and a syntax check of `install.sh`. The real-VM tests (`cargo test --locked` in full and `tests/test_rust_cli.py`) run only on a maintainer's Mac, so say in your pull request whether you ran them.
+
 ## Send a change
 
 - Open an issue first for anything larger than a small fix, so the approach can be agreed before you write it.
